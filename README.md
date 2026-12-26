@@ -33,7 +33,7 @@ If it falls back, turn off hydraulic balancing for the FALMOT in OpenCCU and rem
 
 ## Set up the rooms
 
-On the **Setup** tab, add rooms one by one or create one per Bosch thermostat. For each room, choose the thermostat and tick its channels. A channel can belong to only one room. Control starts as soon as a room has a channel.
+On the **Setup** tab, add rooms one by one or create one per Bosch thermostat. For each room, choose the thermostat and tick its channels. A channel can belong to only one room. Control starts as soon as a room in Auto has a channel.
 
 Each room has a mode:
 
@@ -43,9 +43,15 @@ Each room has a mode:
 | Manual | The level stays at the slider value |
 | Monitor | Display only, nothing is sent |
 
+New rooms start in Auto. Rooms with a Homematic thermostat start in Monitor, because that thermostat usually controls the FALMOT directly already. Don't switch such a room to Auto or Manual while the direct link exists, or both will set the level.
+
 ## How the level is calculated
 
-Auto mode uses a PI regulator. With the default settings, each kelvin below the set temperature opens the valve by 20 %, and the same amount is added again for every 4 hours the difference remains. Both values can be changed on the **Settings** tab.
+    level = 20 % + 100 % for each kelvin below the set temperature
+
+The valve is fully open when the room is 0.8 K or more too cold, 20 % open at the set temperature and closed when the room is 0.2 K too warm. This rule was fitted to recorded data of an installation with HmIP wall thermostats and two HmIP-FALMOT-C12 on firmware 1.6.2, so rooms with other thermostats should behave the same way.
+
+The values can be changed on the **Settings** tab. If rooms settle too warm or too cold, turn on the slow correction, for example with 720 minutes.
 
 - **Thermostat off:** the valve closes. It opens again if the room falls below the frost protection temperature.
 - **Thermostat cooling:** the valve closes. Cooling through the floor is not supported.

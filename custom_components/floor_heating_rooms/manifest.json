@@ -2,14 +2,14 @@
   "domain": "floor_heating_rooms",
   "name": "Floor Heating Rooms",
   "after_dependencies": ["bosch_shc", "homematicip_local"],
-  "codeowners": [],
+  "codeowners": ["@inhabit-place"],
   "config_flow": true,
   "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
-  "documentation": "https://github.com/YOUR_GITHUB_USER/bosch-homatic-falmot-integration",
+  "documentation": "https://github.com/inhabit-place/bosch-homematic-falmot-integration",
   "integration_type": "service",
   "iot_class": "calculated",
-  "issue_tracker": "https://github.com/YOUR_GITHUB_USER/bosch-homatic-falmot-integration/issues",
+  "issue_tracker": "https://github.com/inhabit-place/bosch-homematic-falmot-integration/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

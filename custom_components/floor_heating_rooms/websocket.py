@@ -42,6 +42,7 @@ ROOM_SCHEMA = vol.Schema(
 SETTINGS_SCHEMA = vol.Schema(
     {
         vol.Optional("proportional_band"): _range(0.5, 20),
+        vol.Optional("base_level"): PERCENT,
         vol.Optional("reset_time"): _range(0, 1440),
         vol.Optional("min_change"): _range(1, 50),
         vol.Optional("write_interval"): _range(1, 240),

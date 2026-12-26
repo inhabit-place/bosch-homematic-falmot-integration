@@ -119,9 +119,11 @@ const MODES = [
 
 const SETTINGS = [
   ["proportional_band", "Proportional band (K)", 0.5, 20, 0.5,
-    "How far below the set temperature a room must be for the valve to open fully. Smaller reacts more strongly."],
-  ["reset_time", "Reset time (minutes)", 0, 1440, 1,
-    "How quickly the level is corrected when a room stays too warm or too cold. 0 turns this correction off."],
+    "Temperature difference that changes the level by 100 %. Smaller reacts more strongly."],
+  ["base_level", "Level at the set temperature (%)", 0, 100, 1,
+    "Level while a room has exactly its set temperature."],
+  ["reset_time", "Slow correction (minutes)", 0, 1440, 1,
+    "Adjusts the level when a room stays too warm or too cold. Smaller corrects faster, 0 turns it off."],
   ["min_change", "Smallest change (%)", 1, 50, 1, "Smaller level changes are not sent to the channel."],
   ["write_interval", "Time between changes (minutes)", 1, 240, 1,
     "Shortest time between two regular changes of a channel. Changes at the thermostat are sent at once."],

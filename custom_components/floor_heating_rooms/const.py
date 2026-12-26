@@ -20,10 +20,12 @@ MODE_MANUAL: Final = "manual"  # fixed level
 MODE_MONITOR: Final = "monitor"  # display only, never writes
 MODES: Final = (MODE_AUTO, MODE_MANUAL, MODE_MONITOR)
 
-# Global settings. 5 K / 240 min is a slow tuning that suits water floor heating.
+# Global settings. The first three reproduce what HmIP wall thermostats do with a
+# FALMOT: fully open 0.8 K below the set temperature, 20 % at it, closed 0.2 K above.
 DEFAULT_SETTINGS: Final[dict[str, float]] = {
-    "proportional_band": 5.0,  # K of error that alone opens the valve to 100 %
-    "reset_time": 240,  # minutes, 0 switches the integral part off
+    "proportional_band": 1.0,  # K of error that changes the level by 100 %
+    "base_level": 20,  # % when the room has exactly the set temperature
+    "reset_time": 0,  # minutes, 0 switches the slow correction off
     "min_change": 5,  # %, smaller changes are not sent
     "write_interval": 10,  # minutes between two regular writes per channel
     "sensor_timeout": 30,  # minutes without a temperature before falling back

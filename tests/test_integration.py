@@ -48,7 +48,7 @@ async def ctl(hass, clock, hass_storage):
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     ctl = hass.data[DOMAIN]
-    await ctl.async_save_settings({"reset_time": 0})
+    await ctl.async_save_settings({"proportional_band": 5, "base_level": 0, "reset_time": 0})
     ctl.room_id = await ctl.async_save_room(room())
     ctl.entry = entry
     yield ctl
@@ -324,6 +324,18 @@ async def test_websocket(hass, ctl, writes, hass_ws_client):
     assert (await send("settings/save", settings={"proportional_band": 4}))["success"]
     assert (await send("room/delete", room_id=room_id))["success"]
     assert list(ctl.rooms) == [ctl.room_id]
+
+
+async def test_homematic_rooms_start_as_display_only(hass, ctl, writes):
+    entry = er.async_get(hass).async_get_or_create("climate", "homematicip_local", "x")
+    data = room(name="Kitchen", thermostat=entry.entity_id, channels=["number.k"])
+    room_id = await ctl.async_save_room(data)
+    assert ctl.rooms[room_id]["mode"] == "monitor"
+    assert ctl.rooms[ctl.room_id]["mode"] == "auto"
+    channel(hass, "number.k", 40)
+    hass.states.async_set(entry.entity_id, "heat", {"current_temperature": 20, "temperature": 24})
+    await ctl.async_run()
+    assert "number.k" not in [entity for entity, _ in writes]
 
 
 async def test_normal_users_can_only_look(hass, ctl, hass_ws_client, hass_read_only_access_token):

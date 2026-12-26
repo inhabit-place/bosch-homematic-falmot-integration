@@ -39,6 +39,7 @@ from .const import (
     MODE_AUTO,
     MODE_MANUAL,
     MODE_MONITOR,
+    PLATFORM_HOMEMATIC,
     RETRY_INTERVAL,
     STORAGE_KEY,
     STORAGE_VERSION,
@@ -180,7 +181,7 @@ class HeatingController:
             **data,
             "id": room_id,
             "channels": list(dict.fromkeys(data["channels"])),
-            "mode": old["mode"] if old else MODE_AUTO,
+            "mode": old["mode"] if old else self._initial_mode(data["thermostat"]),
             "manual_level": old["manual_level"] if old else 0,
         }
         if old and (old["thermostat"], old["temperature_sensor"]) != (
@@ -191,6 +192,13 @@ class HeatingController:
         self.rooms[room_id] = room
         await self._async_config_changed(room_id)
         return room_id
+
+    def _initial_mode(self, thermostat: str) -> str:
+        """Only display rooms whose Homematic thermostat already drives the FALMOT."""
+        entry = er.async_get(self.hass).async_get(thermostat)
+        if entry and entry.platform == PLATFORM_HOMEMATIC:
+            return MODE_MONITOR
+        return MODE_AUTO
 
     async def async_delete_room(self, room_id: str) -> None:
         """Delete a room. Its valves keep their last level."""
@@ -427,6 +435,7 @@ class HeatingController:
             self._celsius(target) - self._celsius(current),
             elapsed,
             proportional_band=self.settings["proportional_band"],
+            base_level=self.settings["base_level"],
             reset_time=self.settings["reset_time"],
             start_level=self._room_level(room),
             max_level=room["max_level"],
