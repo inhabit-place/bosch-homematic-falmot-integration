@@ -20,7 +20,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import area_registry as ar, entity_registry as er
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -125,6 +125,11 @@ class HeatingController:
                 er.EVENT_ENTITY_REGISTRY_UPDATED, self._async_entity_renamed
             )
         )
+        self._unsubs.append(
+            self.hass.bus.async_listen(
+                ar.EVENT_AREA_REGISTRY_UPDATED, self._async_area_changed
+            )
+        )
         self._track_states()
         self._schedule_run()
 
@@ -162,6 +167,22 @@ class HeatingController:
 
     # ------------------------------------------------------------ configuration
 
+    def _room_name(self, room: dict[str, Any]) -> str:
+        """Return the current name of the room's area.
+
+        Rooms from version 0.2 and rooms whose area was deleted keep their last name.
+        """
+        area_id = room.get("area_id")
+        area = ar.async_get(self.hass).async_get_area(area_id) if area_id else None
+        return area.name if area else room["name"]
+
+    @callback
+    def _async_area_changed(self, _event: Event[Any]) -> None:
+        for room in self.rooms.values():
+            room["name"] = self._room_name(room)
+        self._store.async_delay_save(self._data_to_save, 1)
+        self._notify()
+
     async def async_save_room(self, data: dict[str, Any]) -> str:
         """Create or update a room and return its id."""
         room_id = data.get("id") or uuid.uuid4().hex
@@ -169,17 +190,24 @@ class HeatingController:
             raise RoomError("This room no longer exists.")
         if data["min_level"] > data["max_level"]:
             raise RoomError("The minimum level is higher than the maximum level.")
+        area = ar.async_get(self.hass).async_get_area(data["area_id"])
+        if area is None:
+            raise RoomError("This area no longer exists in Home Assistant.")
         for other in self.rooms.values():
-            if other["id"] != room_id and (
-                shared := set(other["channels"]) & set(data["channels"])
-            ):
+            if other["id"] == room_id:
+                continue
+            if other.get("area_id") == area.id:
+                raise RoomError(f"{area.name} already has a room.")
+            if shared := set(other["channels"]) & set(data["channels"]):
                 raise RoomError(
-                    f"{', '.join(sorted(shared))} already belongs to {other['name']}."
+                    f"{', '.join(sorted(shared))} already belongs to "
+                    f"{self._room_name(other)}."
                 )
         old = self.rooms.get(room_id)
         room = {
             **data,
             "id": room_id,
+            "name": area.name,
             "channels": list(dict.fromkeys(data["channels"])),
             "mode": old["mode"] if old else self._initial_mode(data["thermostat"]),
             "manual_level": old["manual_level"] if old else 0,
@@ -538,7 +566,7 @@ class HeatingController:
             "settings": self.settings,
             "rooms": [
                 self._room_snapshot(room)
-                for room in sorted(self.rooms.values(), key=lambda r: r["name"].lower())
+                for room in sorted(self.rooms.values(), key=lambda r: self._room_name(r).lower())
             ],
         }
 
@@ -547,7 +575,7 @@ class HeatingController:
         current, target = self._temperatures(room)
         thermostat = self._state(room["thermostat"])
         return {
-            "config": room,
+            "config": {**room, "name": self._room_name(room)},
             "current_temperature": current,
             "target_temperature": target,
             "hvac_mode": thermostat.state if thermostat else None,

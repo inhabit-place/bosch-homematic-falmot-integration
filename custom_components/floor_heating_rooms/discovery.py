@@ -30,13 +30,21 @@ def _friendly_name(hass: HomeAssistant, entry: er.RegistryEntry) -> str:
 
 
 @callback
-def _area_name(hass: HomeAssistant, entry: er.RegistryEntry) -> str | None:
-    area_id = entry.area_id
-    if area_id is None and entry.device_id:
+def _area_id(hass: HomeAssistant, entry: er.RegistryEntry) -> str | None:
+    if entry.area_id is None and entry.device_id:
         device = dr.async_get(hass).async_get(entry.device_id)
-        area_id = device.area_id if device else None
-    area = ar.async_get(hass).async_get_area(area_id) if area_id else None
-    return area.name if area else None
+        return device.area_id if device else None
+    return entry.area_id
+
+
+@callback
+def async_find_areas(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Return all areas by name."""
+    areas = ar.async_get(hass).async_list_areas()
+    return sorted(
+        ({"area_id": area.id, "name": area.name} for area in areas),
+        key=lambda item: item["name"].lower(),
+    )
 
 
 @callback
@@ -50,7 +58,7 @@ def async_find_thermostats(hass: HomeAssistant) -> list[dict[str, Any]]:
             {
                 "entity_id": state.entity_id,
                 "name": state.name,
-                "area": _area_name(hass, entry) if entry else None,
+                "area_id": _area_id(hass, entry) if entry else None,
                 "bosch": bool(entry and entry.platform == PLATFORM_BOSCH),
                 "has_temperature": "current_temperature" in state.attributes,
             }

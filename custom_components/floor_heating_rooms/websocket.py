@@ -13,6 +13,7 @@ from homeassistant.helpers import config_validation as cv
 from .const import DOMAIN, MODES
 from .controller import HeatingController, RoomError
 from .discovery import (
+    async_find_areas,
     async_find_channels,
     async_find_temperature_sensors,
     async_find_thermostats,
@@ -28,7 +29,7 @@ PERCENT = _range(0, 100)
 ROOM_SCHEMA = vol.Schema(
     {
         vol.Optional("id"): str,
-        vol.Required("name"): vol.All(str, vol.Strip, vol.Length(min=1, max=100)),
+        vol.Required("area_id"): vol.All(str, vol.Length(min=1)),
         vol.Required("thermostat"): cv.entity_domain("climate"),
         vol.Optional("temperature_sensor", default=None): vol.Maybe(
             cv.entity_domain("sensor")
@@ -103,10 +104,11 @@ def ws_subscribe(
 def ws_options(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Return the thermostats, sensors and channels that can be mapped."""
+    """Return the areas, thermostats, sensors and channels that can be mapped."""
     connection.send_result(
         msg["id"],
         {
+            "areas": async_find_areas(hass),
             "thermostats": async_find_thermostats(hass),
             "temperature_sensors": async_find_temperature_sensors(hass),
             "channels": async_find_channels(hass),

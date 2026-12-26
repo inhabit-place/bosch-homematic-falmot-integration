@@ -33,7 +33,7 @@ If it falls back, turn off hydraulic balancing for the FALMOT in OpenCCU and rem
 
 ## Set up the rooms
 
-On the **Setup** tab, add rooms one by one or create one per Bosch thermostat. For each room, choose the thermostat and tick its channels. A channel can belong to only one room. Control starts as soon as a room in Auto has a channel.
+On the **Setup** tab, add rooms one by one or create one per Bosch thermostat. A room is an area of Home Assistant: choose the area, its thermostat and its channels. The room keeps the area's name, also when you rename the area. Each area can have one room. A channel can belong to only one room. Control starts as soon as a room in Auto has a channel.
 
 Each room has a mode:
 

@@ -8,7 +8,11 @@ from pytest_homeassistant_custom_component.common import (
 from custom_components.floor_heating_rooms import controller as controller_module
 from custom_components.floor_heating_rooms.const import DOMAIN
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+)
 
 CLIMATE = "climate.living"
 CH1, CH2 = "number.falmot_ch1", "number.falmot_ch2"
@@ -48,6 +52,8 @@ async def ctl(hass, clock, hass_storage):
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     ctl = hass.data[DOMAIN]
+    for name in ("Living", "Bath", "Kitchen"):
+        ar.async_get(hass).async_create(name)
     await ctl.async_save_settings({"proportional_band": 5, "base_level": 0, "reset_time": 0})
     ctl.room_id = await ctl.async_save_room(room())
     ctl.entry = entry
@@ -59,7 +65,7 @@ async def ctl(hass, clock, hass_storage):
 
 def room(**changes):
     return {
-        "name": "Living",
+        "area_id": "living",
         "thermostat": CLIMATE,
         "temperature_sensor": None,
         "channels": [CH1, CH2],
@@ -304,13 +310,15 @@ async def test_websocket(hass, ctl, writes, hass_ws_client):
         (2, "sensor.ch2", False, True),
         (10, "number.ch10", True, False),
     ]  # fmt: skip
+    assert [a["name"] for a in options["areas"]] == ["Bath", "Kitchen", "Living"]
     assert options["thermostats"][0]["entity_id"] == CLIMATE
 
-    new = {"name": " Bath ", "thermostat": CLIMATE, "channels": [CH1]}
+    new = {"area_id": "bath", "thermostat": CLIMATE, "channels": [CH1]}
     assert "already belongs to Living" in (await send("room/save", room=new))["error"]["message"]
     new["channels"] = ["number.ch1"]
     assert not (await send("room/save", room={**new, "min_level": 60, "max_level": 50}))["success"]
-    assert not (await send("room/save", room={**new, "name": " "}))["success"]
+    assert not (await send("room/save", room={**new, "area_id": "nowhere"}))["success"]
+    assert "already has a room" in (await send("room/save", room={**new, "area_id": "living"}))["error"]["message"]
     room_id = (await send("room/save", room=new))["result"]["id"]
     assert ctl.rooms[room_id]["name"] == "Bath"
 
@@ -326,9 +334,29 @@ async def test_websocket(hass, ctl, writes, hass_ws_client):
     assert list(ctl.rooms) == [ctl.room_id]
 
 
+async def test_room_follows_its_area(hass, ctl):
+    def shown():
+        return ctl.async_snapshot()["rooms"][0]["config"]["name"]
+
+    areas = ar.async_get(hass)
+    areas.async_update("living", name="Lounge")
+    await hass.async_block_till_done()
+    assert shown() == "Lounge"
+    areas.async_delete("living")
+    await hass.async_block_till_done()
+    assert shown() == "Lounge"  # and it goes on regulating
+
+
+async def test_room_from_older_version(hass, ctl):
+    del ctl.rooms[ctl.room_id]["area_id"]
+    assert ctl.async_snapshot()["rooms"][0]["config"]["name"] == "Living"
+    await ctl.async_save_room(room(id=ctl.room_id, area_id="kitchen"))
+    assert ctl.async_snapshot()["rooms"][0]["config"]["name"] == "Kitchen"
+
+
 async def test_homematic_rooms_start_as_display_only(hass, ctl, writes):
     entry = er.async_get(hass).async_get_or_create("climate", "homematicip_local", "x")
-    data = room(name="Kitchen", thermostat=entry.entity_id, channels=["number.k"])
+    data = room(area_id="kitchen", thermostat=entry.entity_id, channels=["number.k"])
     room_id = await ctl.async_save_room(data)
     assert ctl.rooms[room_id]["mode"] == "monitor"
     assert ctl.rooms[ctl.room_id]["mode"] == "auto"

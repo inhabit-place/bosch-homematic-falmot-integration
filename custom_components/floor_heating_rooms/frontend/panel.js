@@ -294,7 +294,7 @@ class FloorHeatingRoomsPanel extends HTMLElement {
         h("p", {}, "An administrator has to set up the rooms first."));
     return h("div", { className: "empty" },
       h("h2", {}, "No rooms yet"),
-      h("p", {}, "Create a room, choose its Bosch thermostat and tick the FALMOT channels that heat it."),
+      h("p", {}, "Choose an area, its Bosch thermostat and the FALMOT channels that heat it."),
       h("div", { className: "row" },
         h("button", { className: "btn", onclick: () => this._editRoom() }, "Add room"),
         h("button", { className: "btn plain", onclick: () => this._importRooms() }, "Add one per Bosch thermostat")));
@@ -440,14 +440,28 @@ class FloorHeatingRoomsPanel extends HTMLElement {
     const options = await this._loadOptions();
     if (!options) return;
     const used = new Set(this._data.rooms.map((room) => room.config.thermostat));
-    const missing = options.thermostats.filter((t) => t.bosch && t.has_temperature && !used.has(t.entity_id));
+    const areas = new Map(options.areas.map((area) => [area.area_id, area.name]));
+    const taken = new Set(this._data.rooms.map((room) => room.config.area_id));
+    const missing = [];
+    const skipped = [];
+    for (const thermostat of options.thermostats) {
+      if (!thermostat.bosch || !thermostat.has_temperature || used.has(thermostat.entity_id)) continue;
+      if (areas.has(thermostat.area_id) && !taken.has(thermostat.area_id)) {
+        taken.add(thermostat.area_id);
+        missing.push(thermostat);
+      } else skipped.push(thermostat);
+    }
+    const skippedNote = skipped.length
+      ? h("p", { className: "hint", style: "margin-bottom:20px" },
+        `Not included, because they have no area or their area already has a room: ${skipped.map((t) => t.name).join(", ")}.`)
+      : null;
     const close = () => this._dialog.close();
     const error = h("p", { className: "error", role: "alert", hidden: true });
     const add = h("button", { className: "btn", onclick: async () => {
       add.disabled = true;
       try {
         for (const thermostat of missing)
-          await this._ws("room/save", { room: { name: thermostat.name, thermostat: thermostat.entity_id, channels: [] } });
+          await this._ws("room/save", { room: { area_id: thermostat.area_id, thermostat: thermostat.entity_id, channels: [] } });
         close();
         this._open("setup");
       } catch (err) {
@@ -458,18 +472,18 @@ class FloorHeatingRoomsPanel extends HTMLElement {
     } }, `Add ${missing.length} ${missing.length === 1 ? "room" : "rooms"}`);
     this._show(missing.length
       ? [h("h2", {}, "Add one room per Bosch thermostat"),
-        h("ul", {}, missing.map((thermostat) => h("li", {}, thermostat.name))),
+        h("ul", {}, missing.map((thermostat) => h("li", {}, areas.get(thermostat.area_id)))), skippedNote,
         h("p", { className: "hint", style: "margin-bottom:20px" }, "You assign the channels afterwards with Edit."), error,
         h("div", { className: "row" }, h("button", { className: "btn plain push", onclick: close }, "Cancel"), add)]
       : [h("h2", {}, "Nothing to add"),
-        h("p", {}, options.thermostats.some((t) => t.bosch)
+        skippedNote || h("p", {}, options.thermostats.some((t) => t.bosch)
           ? "Every Bosch thermostat already has a room."
           : "No Bosch thermostat was found. Check that the Bosch SHC integration is set up."),
         h("div", { className: "row" }, h("button", { className: "btn push", onclick: close }, "Close"))]);
   }
 
   _show(content) {
-    this._dialog.replaceChildren(...content);
+    this._dialog.replaceChildren(...content.filter(Boolean));
     if (!this._dialog.open) this._dialog.showModal();
   }
 
@@ -494,12 +508,27 @@ class FloorHeatingRoomsPanel extends HTMLElement {
       return el;
     };
 
-    const name = h("input", { type: "text", maxLength: 100, value: room?.name || "" });
+    const taken = new Set(this._data.rooms.filter((other) => other.config.id !== room?.id)
+      .map((other) => other.config.area_id));
+    const areaNames = new Map(options.areas.map((item) => [item.area_id, item.name]));
+    const area = h("select", {}, h("option", { value: "" }, "Choose an area"),
+      options.areas.map((item) => h("option", { value: item.area_id, disabled: taken.has(item.area_id) },
+        item.name + (taken.has(item.area_id) ? " (already has a room)" : ""))));
+    area.value = areaNames.has(room?.area_id) ? room.area_id : "";
     const thermostat = select(
-      options.thermostats.map((t) => ({ ...t, label: t.name + (t.area && t.area !== t.name ? ` (${t.area})` : "") })),
+      options.thermostats.map((t) => {
+        const place = areaNames.get(t.area_id);
+        return { ...t, label: t.name + (place && !t.name.includes(place) ? ` (${place})` : "") };
+      }),
       room?.thermostat, "Choose a thermostat");
+    // Each one suggests the other, but never replaces a choice.
+    area.addEventListener("change", () => {
+      if (!thermostat.value)
+        thermostat.value = options.thermostats.find((t) => t.has_temperature && t.area_id === area.value)?.entity_id || "";
+    });
     thermostat.addEventListener("change", () => {
-      if (!name.value) name.value = options.thermostats.find((t) => t.entity_id === thermostat.value)?.name || "";
+      const areaId = options.thermostats.find((t) => t.entity_id === thermostat.value)?.area_id;
+      if (!area.value && areaNames.has(areaId) && !taken.has(areaId)) area.value = areaId;
     });
     const sensor = select(options.temperature_sensors, room?.temperature_sensor, "Use the thermostat's own temperature");
     const min = h("input", { type: "number", min: 0, max: 100, step: 1, value: room?.min_level ?? 0 });
@@ -532,13 +561,13 @@ class FloorHeatingRoomsPanel extends HTMLElement {
     const fail = (text) => { setText(error, text); error.hidden = false; };
     const close = () => this._dialog.close();
     const save = h("button", { className: "btn", onclick: async () => {
-      if (!name.value.trim()) return fail("Enter a name for the room.");
+      if (!area.value) return fail("Choose an area.");
       if (!thermostat.value) return fail("Choose a thermostat.");
       if (!min.value || !max.value || !min.checkValidity() || !max.checkValidity())
         return fail("Lowest and highest level must be whole numbers from 0 to 100.");
       save.disabled = true;
       const data = {
-        name: name.value, thermostat: thermostat.value, temperature_sensor: sensor.value || null,
+        area_id: area.value, thermostat: thermostat.value, temperature_sensor: sensor.value || null,
         channels: [...selected], min_level: Number(min.value), max_level: Number(max.value),
       };
       if (room) data.id = room.id;
@@ -554,8 +583,9 @@ class FloorHeatingRoomsPanel extends HTMLElement {
 
     this._show([
       h("h2", {}, room ? `Edit ${room.name}` : "Add room"),
+      h("div", { className: "field" }, h("label", {}, "Area", area), options.areas.length ? null
+        : h("p", { className: "hint" }, "Home Assistant has no areas yet. Create them under Settings > Areas.")),
       h("div", { className: "field" }, h("label", {}, "Thermostat", thermostat)),
-      h("div", { className: "field" }, h("label", {}, "Room name", name)),
       h("fieldset", {}, h("legend", {}, "FALMOT channels"), picks.length
         ? h("div", { className: "picks" }, picks)
         : h("p", { className: "hint" }, "No FALMOT channel was found. Check that Homematic(IP) Local for OpenCCU is set up.")),
