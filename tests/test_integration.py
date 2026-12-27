@@ -7,6 +7,7 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.floor_heating_rooms import controller as controller_module
 from custom_components.floor_heating_rooms.const import DOMAIN
+from custom_components.floor_heating_rooms.discovery import async_find_thermostats
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
     area_registry as ar,
@@ -332,6 +333,14 @@ async def test_websocket(hass, ctl, writes, hass_ws_client):
     assert (await send("settings/save", settings={"proportional_band": 4}))["success"]
     assert (await send("room/delete", room_id=room_id))["success"]
     assert list(ctl.rooms) == [ctl.room_id]
+
+
+@pytest.mark.parametrize("name", ["Living", "living Thermostat"])
+async def test_thermostat_without_area_is_matched_by_name(hass, ctl, name):
+    hass.states.async_set("climate.new", "heat", {"friendly_name": name})
+    hass.states.async_set("climate.other", "heat", {"friendly_name": "Living 2"})
+    areas = {t["entity_id"]: t["area_id"] for t in async_find_thermostats(hass)}
+    assert (areas["climate.new"], areas["climate.other"]) == ("living", None)
 
 
 async def test_room_follows_its_area(hass, ctl):

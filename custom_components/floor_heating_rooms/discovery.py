@@ -47,10 +47,22 @@ def async_find_areas(hass: HomeAssistant) -> list[dict[str, Any]]:
     )
 
 
+def _plain_name(name: str) -> str:
+    """Return a name for comparing: "Guest Room Thermostat" matches "guest room"."""
+    words = name.casefold().split()
+    if len(words) > 1 and words[-1] == "thermostat":
+        words.pop()
+    return " ".join(words)
+
+
 @callback
 def async_find_thermostats(hass: HomeAssistant) -> list[dict[str, Any]]:
     """Return all thermostats, Bosch SHC first."""
     registry = er.async_get(hass)
+    # A new thermostat often has no area yet, but is named after its room.
+    by_name = {
+        _plain_name(area["name"]): area["area_id"] for area in async_find_areas(hass)
+    }
     result = []
     for state in hass.states.async_all("climate"):
         entry = registry.async_get(state.entity_id)
@@ -58,7 +70,8 @@ def async_find_thermostats(hass: HomeAssistant) -> list[dict[str, Any]]:
             {
                 "entity_id": state.entity_id,
                 "name": state.name,
-                "area_id": _area_id(hass, entry) if entry else None,
+                "area_id": (_area_id(hass, entry) if entry else None)
+                or by_name.get(_plain_name(state.name)),
                 "bosch": bool(entry and entry.platform == PLATFORM_BOSCH),
                 "has_temperature": "current_temperature" in state.attributes,
             }

@@ -521,12 +521,15 @@ class FloorHeatingRoomsPanel extends HTMLElement {
         return { ...t, label: t.name + (place && !t.name.includes(place) ? ` (${place})` : "") };
       }),
       room?.thermostat, "Choose a thermostat");
-    // Each one suggests the other, but never replaces a choice.
+    // Each one suggests the other, but never replaces what the person chose.
+    let suggested = "";
     area.addEventListener("change", () => {
-      if (!thermostat.value)
-        thermostat.value = options.thermostats.find((t) => t.has_temperature && t.area_id === area.value)?.entity_id || "";
+      if (thermostat.value && thermostat.value !== suggested) return;
+      suggested = options.thermostats.find((t) => t.has_temperature && t.area_id === area.value)?.entity_id || "";
+      thermostat.value = suggested;
     });
     thermostat.addEventListener("change", () => {
+      suggested = "";
       const areaId = options.thermostats.find((t) => t.entity_id === thermostat.value)?.area_id;
       if (!area.value && areaNames.has(areaId) && !taken.has(areaId)) area.value = areaId;
     });
@@ -562,7 +565,7 @@ class FloorHeatingRoomsPanel extends HTMLElement {
     const close = () => this._dialog.close();
     const save = h("button", { className: "btn", onclick: async () => {
       if (!area.value) return fail("Choose an area.");
-      if (!thermostat.value) return fail("Choose a thermostat.");
+      if (!thermostat.value) return fail("Choose a thermostat. It provides the set temperature, a temperature sensor alone is not enough.");
       if (!min.value || !max.value || !min.checkValidity() || !max.checkValidity())
         return fail("Lowest and highest level must be whole numbers from 0 to 100.");
       save.disabled = true;
@@ -585,11 +588,13 @@ class FloorHeatingRoomsPanel extends HTMLElement {
       h("h2", {}, room ? `Edit ${room.name}` : "Add room"),
       h("div", { className: "field" }, h("label", {}, "Area", area), options.areas.length ? null
         : h("p", { className: "hint" }, "Home Assistant has no areas yet. Create them under Settings > Areas.")),
-      h("div", { className: "field" }, h("label", {}, "Thermostat", thermostat)),
+      h("div", { className: "field" }, h("label", {}, "Thermostat", thermostat),
+        h("p", { className: "hint" }, "Provides the set temperature and the actual temperature.")),
       h("fieldset", {}, h("legend", {}, "FALMOT channels"), picks.length
         ? h("div", { className: "picks" }, picks)
         : h("p", { className: "hint" }, "No FALMOT channel was found. Check that Homematic(IP) Local for OpenCCU is set up.")),
-      h("div", { className: "field" }, h("label", {}, "Actual temperature from", sensor)),
+      h("div", { className: "field" }, h("label", {}, "Actual temperature from", sensor),
+        h("p", { className: "hint" }, "Optional. Only change this to measure with a different sensor.")),
       h("div", { className: "field" },
         h("div", { className: "two" }, h("label", {}, "Lowest level (%)", min), h("label", {}, "Highest level (%)", max)),
         h("p", { className: "hint" }, "Limits in auto mode while the thermostat is heating.")),
