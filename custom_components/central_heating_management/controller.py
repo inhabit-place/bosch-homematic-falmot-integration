@@ -52,7 +52,7 @@ from .const import (
     VERIFY_AFTER,
 )
 from .floors import async_build_floors
-from .heat_pump import HeatPump
+from .heat_source import DEFAULT_CONFIG, HeatSource
 from .regulator import PiRegulator, clamp
 
 _LOGGER = logging.getLogger(__name__)
@@ -68,6 +68,27 @@ def _number(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _old_heat_pump(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Convert the single heat pump of version 0.5."""
+    old = data.get("heat_pump")
+    if not old or not (
+        old["heating"]["regulation"]
+        or old["hot_water"]["regulation"]
+        or old["outdoor_sensor"]
+    ):
+        return []
+    return [{**old, "id": uuid.uuid4().hex, "name": "Heat pump", "kind": "heat_pump"}]
+
+
+def _replace_entity(value: Any, old: str, new: str) -> Any:
+    """Return a copy of a configuration with one entity id replaced."""
+    if isinstance(value, dict):
+        return {key: _replace_entity(item, old, new) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_replace_entity(item, old, new) for item in value]
+    return new if value == old else value
 
 
 @dataclass
@@ -104,7 +125,7 @@ class HeatingController:
         self.rooms: dict[str, dict[str, Any]] = {}
         self.settings: dict[str, float] = dict(DEFAULT_SETTINGS)
         self.views: dict[str, str] = {}
-        self.heat_pump = HeatPump(hass, self._notify)
+        self.sources: dict[str, HeatSource] = {}
         self.layout_version = 0
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._rooms_rt: dict[str, RoomRuntime] = {}
@@ -124,7 +145,8 @@ class HeatingController:
             self.rooms = {room["id"]: room for room in data.get("rooms", [])}
             self.settings.update(data.get("settings", {}))
             self.views = data.get("views", {})
-            self.heat_pump.load(data.get("heat_pump", {}))
+            for config in data.get("sources", _old_heat_pump(data)):
+                self.sources[config["id"]] = HeatSource(self.hass, self._notify, config)
             for room_id, integral in data.get("integrals", {}).items():
                 if room_id in self.rooms:
                     self._room_rt(room_id).regulator.integral = integral
@@ -152,7 +174,8 @@ class HeatingController:
             self._unsubs.append(self.hass.bus.async_listen(event, self._layout_changed))
         self._track_states()
         self._schedule_run()
-        self.heat_pump.async_start()
+        for source in self.sources.values():
+            source.async_start()
 
     @callback
     def _layout_changed(self, _event: Event[Any]) -> None:
@@ -171,7 +194,8 @@ class HeatingController:
         if self._unsub_debounce:
             self._unsub_debounce()
             self._unsub_debounce = None
-        await self.heat_pump.async_stop()
+        for source in self.sources.values():
+            await source.async_stop()
         async with self._lock:
             await self._store.async_save(self._data_to_save())
         self._notify()
@@ -282,9 +306,48 @@ class HeatingController:
         self.settings.update(settings)
         await self._async_config_changed()
 
-    async def async_save_heat_pump(self, config: dict[str, Any]) -> None:
-        """Change the heat pump configuration."""
-        await self.heat_pump.async_configure(config)
+    async def async_save_source(self, data: dict[str, Any]) -> str:
+        """Create a heat source or change parts of it, and return its id."""
+        source_id = data.get("id") or uuid.uuid4().hex
+        old = self.sources.get(source_id)
+        if data.get("id") and old is None:
+            raise RoomError("This heat source no longer exists.")
+        if old is None and not data.get("name"):
+            raise RoomError("Enter a name.")
+        merged = {**(old.config if old else DEFAULT_CONFIG), **data}
+        others = [s for key, s in self.sources.items() if key != source_id]
+        for other in others:
+            taken = {
+                other.config[part]["regulation"] for part in ("heating", "hot_water")
+            }
+            for part in ("heating", "hot_water"):
+                regulation = merged[part]["regulation"]
+                if regulation and regulation in taken:
+                    raise RoomError(
+                        f"{regulation} already belongs to {other.config['name']}."
+                    )
+        if merged["curve_enabled"]:
+            check = HeatSource(self.hass, self._notify, merged)
+            if not check.curve_entity or not merged["outdoor_sensor"]:
+                raise RoomError(
+                    "The heating curve needs a heating temperature that can be set "
+                    "and an outdoor temperature sensor."
+                )
+        # An area is heated by one source, the latest choice wins.
+        for other in others:
+            other.config["areas"] = [
+                area for area in other.config["areas"] if area not in merged["areas"]
+            ]
+        source = old or HeatSource(self.hass, self._notify, {})
+        self.sources[source_id] = source
+        await source.async_configure({**data, "id": source_id})
+        await self._async_config_changed()
+        return source_id
+
+    async def async_delete_source(self, source_id: str) -> None:
+        """Delete a heat source. It keeps its last temperature."""
+        if source := self.sources.pop(source_id, None):
+            await source.async_stop()
         await self._async_config_changed()
 
     async def async_save_views(self, views: dict[str, str]) -> None:
@@ -295,16 +358,13 @@ class HeatingController:
     @callback
     def async_floors(self) -> list[dict[str, Any]]:
         """Return what the floor views show."""
-        pump = self.heat_pump.config
+        used: set[str | None] = set()
+        for source in self.sources.values():
+            used.add(source.config["outdoor_sensor"])
+            used.update(source.config["heating"].values())
+            used.update(source.config["hot_water"].values())
         return async_build_floors(
-            self.hass,
-            list(self.rooms.values()),
-            self.views,
-            {
-                pump["outdoor_sensor"],
-                *pump["heating"].values(),
-                *pump["hot_water"].values(),
-            },
+            self.hass, list(self.rooms.values()), self.views, used
         )
 
     async def _async_config_changed(self, force_room: str | None = None) -> None:
@@ -325,7 +385,7 @@ class HeatingController:
             "rooms": list(self.rooms.values()),
             "settings": self.settings,
             "views": self.views,
-            "heat_pump": self.heat_pump.config,
+            "sources": [source.config for source in self.sources.values()],
             "integrals": {
                 room_id: runtime.regulator.integral
                 for room_id, runtime in self._rooms_rt.items()
@@ -348,23 +408,16 @@ class HeatingController:
             if old in room["channels"]:
                 room["channels"] = [new if e == old else e for e in room["channels"]]
                 changed = True
-        views = {a: new if e == old else e for a, e in self.views.items()}
-        pump = self.heat_pump.config
-        new_pump = {
-            **pump,
-            "outdoor_sensor": new
-            if pump["outdoor_sensor"] == old
-            else pump["outdoor_sensor"],
-            **{
-                part: {k: new if e == old else e for k, e in pump[part].items()}
-                for part in ("heating", "hot_water")
-            },
-        }
-        if views != self.views or new_pump != pump:
+        views = _replace_entity(self.views, old, new)
+        if views != self.views:
             self.views = views
-            self.heat_pump.config = new_pump
-            self.heat_pump.async_start()
             changed = True
+        for source in self.sources.values():
+            config = _replace_entity(source.config, old, new)
+            if config != source.config:
+                source.config = config
+                source.async_start()
+                changed = True
         if changed:
             if old in self._channels_rt:
                 self._channels_rt[new] = self._channels_rt.pop(old)
@@ -404,14 +457,15 @@ class HeatingController:
     async def _async_debounced(self, _now: datetime) -> None:
         self._unsub_debounce = None
         await self.async_run()
-        if (
-            self.heat_pump.status == "disabled"
-            and self.heat_pump.config["curve_enabled"]
-        ):
-            await self.heat_pump.async_run()
+        if any(source.status == "disabled" for source in self.sources.values()):
+            await self._async_run_sources()
+
+    async def _async_run_sources(self) -> None:
+        for source in list(self.sources.values()):
+            await source.async_run()
 
     async def _async_tick(self, _now: datetime) -> None:
-        await self.heat_pump.async_run()
+        await self._async_run_sources()
         await self.async_run()
 
     async def async_run(self) -> None:
@@ -604,7 +658,10 @@ class HeatingController:
             target not in (0.0, 100.0) or abs(reported - target) < 0.5
         ):
             channel.commanded = reported
-            if channel.wanted is None or abs(channel.wanted - reported) > LEVEL_TOLERANCE:
+            if (
+                channel.wanted is None
+                or abs(channel.wanted - reported) > LEVEL_TOLERANCE
+            ):
                 channel.wanted = reported
             return channel.wanted if refresh else None
         if force:
@@ -628,7 +685,11 @@ class HeatingController:
         assert state is not None
         channel.wanted = level
         reported = self._channel_level(entity_id)
-        if level > 0 and reported is not None and abs(reported - level) < REFRESH_STEP / 2:
+        if (
+            level > 0
+            and reported is not None
+            and abs(reported - level) < REFRESH_STEP / 2
+        ):
             level += REFRESH_STEP if level < 100 else -REFRESH_STEP
         channel.commanded = level
         channel.last_write = time.monotonic()
@@ -655,7 +716,12 @@ class HeatingController:
             "unit": self.hass.config.units.temperature_unit,
             "settings": self.settings,
             "layout_version": self.layout_version,
-            "heat_pump": self.heat_pump.async_snapshot(),
+            "sources": [
+                source.async_snapshot()
+                for source in sorted(
+                    self.sources.values(), key=lambda s: s.config["name"].lower()
+                )
+            ],
             "rooms": [
                 self._room_snapshot(room)
                 for room in sorted(

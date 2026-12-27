@@ -189,12 +189,14 @@ const SETTINGS = [
 const CURVE_STATUS = {
   disabled: "Heating curve is off",
   ok: "Heating curve is active",
-  off: "Heat pump heating is off, the curve waits until it is on again",
+  off: "Heating is off, the curve waits until it is on again",
   no_outdoor: "No outdoor temperature, keeping the last setting",
-  unavailable: "Heat pump unavailable, keeping the last setting",
+  unavailable: "Heating unavailable, keeping the last setting",
   not_configured: "Heating or outdoor sensor is missing in the setup",
-  error: "The heat pump did not accept the setting",
+  error: "The heating did not accept the setting",
 };
+
+const KINDS = { heat_pump: "Heat pump", gas_boiler: "Gas boiler", other: "Other heat source" };
 
 const HVAC = { heat: "Heating", auto: "Auto", cool: "Cooling", heat_cool: "Heating/cooling", off: "Off" };
 const label = (text) => {
@@ -215,6 +217,11 @@ function svg(tag, attributes = {}, ...children) {
   return el;
 }
 
+// Devices report numbers like 3276.7 for a missing sensor.
+const temperature = (value) => {
+  const result = number(value);
+  return result !== null && result > -80 && result < 300 ? result : null;
+};
 const number = (value) => (value === null || value === undefined || value === "" || !Number.isFinite(Number(value)) ? null : Number(value));
 
 class CentralHeatingManagementPanel extends HTMLElement {
@@ -318,7 +325,7 @@ class CentralHeatingManagementPanel extends HTMLElement {
       onclick: () => this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })),
     }, icon);
     this._nav = h("nav", { role: "tablist" },
-      [["floors", "Floors"], ["rooms", "Rooms"], ["pump", "Heat pump"], ["setup", "Setup"], ["settings", "Settings"]].map(([id, label]) =>
+      [["floors", "Floors"], ["rooms", "Rooms"], ["sources", "Heat sources"], ["setup", "Setup"], ["settings", "Settings"]].map(([id, label]) =>
         h("button", { role: "tab", "data-tab": id, onclick: () => this._open(id) }, label)));
     this._problem = h("p", { className: "note", role: "alert", hidden: true });
     this._page = h("div");
@@ -350,7 +357,7 @@ class CentralHeatingManagementPanel extends HTMLElement {
     if (this._layout !== this._data.layout_version) this._loadFloors();
     for (const item of this._live) item.data?.();
     if (tab === "floors") this._renderFloors();
-    else if (tab === "pump") this._renderPump();
+    else if (tab === "sources") this._renderSources();
     else if (tab === "rooms") this._renderRooms();
     else if (tab === "setup") this._renderSetup();
     else if (this._shown !== "settings") this._renderSettings();
@@ -539,7 +546,7 @@ class CentralHeatingManagementPanel extends HTMLElement {
       .map((floor) => ({ ...floor, areas: floor.areas.filter((area) => area.temperature) }))
       .filter((floor) => floor.areas.length);
     const current = floors.find((floor) => floor.floor_id === this._floor) || floors[0];
-    const key = `floors${JSON.stringify([floors.map((f) => f.name), current, this._data.rooms.map((r) => [r.config.id, r.config.channels])])}`;
+    const key = `floors${JSON.stringify([floors.map((f) => f.name), current, this._data.rooms.map((r) => [r.config.id, r.config.channels]), this._data.sources.map((s) => [s.config.name, s.config.areas])])}`;
     if (this._shown === key) return;
     this._shown = key;
     this._live = [];
@@ -558,6 +565,8 @@ class CentralHeatingManagementPanel extends HTMLElement {
   _areaCard(area) {
     const { climate, temperature } = area;
     const card = h("section", { className: "card" }, h("h2", {}, area.name));
+    const source = this._data.sources.find((item) => item.config.areas.includes(area.area_id));
+    if (source) card.append(h("p", { className: "status", style: "margin:2px 0 0" }, `Heated by ${source.config.name}`));
     if (climate) card.append(this._dial({ regulation: climate, actual: temperature === climate ? null : temperature }));
     card.append(this._graph([{ entity: temperature, name: "Temperature" }], { thresholds: true }));
     const facts = h("ul", { className: "facts" });
@@ -597,11 +606,12 @@ class CentralHeatingManagementPanel extends HTMLElement {
   _read({ regulation, actual, target }) {
     const state = this._hass.states[regulation];
     const attributes = state?.attributes || {};
-    const own = (id, name) => (id ? number(this._hass.states[id]?.state) : number(attributes[name]));
+    const own = (id, name) => temperature(id ? this._hass.states[id]?.state : attributes[name]);
     const setter = target || regulation;
     const domain = (setter || "").split(".")[0];
     const source = target ? this._hass.states[target]?.attributes || {} : attributes;
-    const available = !!state && !["unavailable", "unknown"].includes(state.state);
+    const available = regulation ? !!state && !["unavailable", "unknown"].includes(state.state)
+      : own(actual, "") !== null || own(target, "") !== null;
     return {
       available,
       mode: state?.state,
@@ -611,8 +621,8 @@ class CentralHeatingManagementPanel extends HTMLElement {
       target: own(target, "temperature"),
       setter,
       canSet: available && ["climate", "water_heater", "number"].includes(domain),
-      min: number(target ? source.min : source.min_temp) ?? 5,
-      max: number(target ? source.max : source.max_temp) ?? 30,
+      min: number(target ? source.min : source.min_temp) ?? (regulation ? 5 : 20),
+      max: number(target ? source.max : source.max_temp) ?? (regulation ? 30 : 80),
       step: number(target ? source.step : source.target_temp_step) || (domain === "climate" ? 0.5 : 1),
       modes: attributes.hvac_modes || attributes.operation_list || [],
     };
@@ -678,7 +688,7 @@ class CentralHeatingManagementPanel extends HTMLElement {
       arc.style.visibility = share > 0 ? "" : "hidden";
       const off = !now.available || now.mode === "off";
       el.className = `dial ${off ? "off" : now.action === "idle" ? "idle" : ""}`;
-      setText(action, !now.available ? "Unavailable" : label(now.action || now.mode));
+      setText(action, !now.available ? "Unavailable" : now.mode ? label(now.action || now.mode) : "Set");
       big.replaceChildren(this._temperature(target), " ", h("small", {}, target === null ? "" : this._data.unit));
       setText(actual, `Actual ${this._temperature(now.actual)}${now.actual === null ? "" : ` ${this._data.unit}`}`);
       steps.hidden = !now.canSet || now.target === null;
@@ -694,7 +704,7 @@ class CentralHeatingManagementPanel extends HTMLElement {
     if (attribute) return number(state?.attributes?.[attribute]);
     if (entity.startsWith("climate.") || entity.startsWith("water_heater."))
       return number(state?.attributes?.current_temperature);
-    return number(state?.state);
+    return entity.startsWith("number.") || entity.startsWith("sensor.") ? temperature(state?.state) : number(state?.state);
   }
 
   /** One load for all graphs of the page. Values since then come from the live states. */
@@ -832,54 +842,107 @@ class CentralHeatingManagementPanel extends HTMLElement {
 
   /* ------------------------------------------------------------ heat pump */
 
-  _renderPump() {
-    const pump = this._data.heat_pump;
-    const key = `pump${JSON.stringify(pump.config)}`;
+  _renderSources() {
+    const { sources } = this._data;
+    const current = sources.find((source) => source.config.id === this._source) || sources[0];
+    const key = `sources${JSON.stringify([sources.map((s) => s.config.name), current?.config, this._floors])}`;
     if (this._shown === key) return;
     this._shown = key;
     this._live = [];
-    const { heating, hot_water: water, outdoor_sensor: outdoor, curve } = pump.config;
-    if (!heating.regulation && !water.regulation && !outdoor) {
-      this._page.replaceChildren(h("div", { className: "empty" }, h("h2", {}, "No heat pump yet"),
-        h("p", {}, "Choose the heating, the hot water and the outdoor temperature of your heat pump."),
-        this._admin ? h("div", { className: "row" }, h("button", { className: "btn", onclick: () => this._openSetup("pump") }, "Set up heat pump")) : null));
+    if (!current) {
+      this._page.replaceChildren(this._noSources());
       return;
     }
+    const { id, name, heating, hot_water: water, outdoor_sensor: outdoor, curve, curve_enabled: curveOn, details, areas } = current.config;
+    const latest = () => this._data.sources.find((source) => source.config.id === id) || current;
     const cards = [];
-    if (heating.regulation) cards.push(this._circuitCard("Heating", heating));
-    if (water.regulation) cards.push(this._circuitCard("Hot water", water));
+    if (this._used(heating)) cards.push(this._circuitCard("Heating", heating));
+    if (this._used(water)) cards.push(this._circuitCard("Hot water", water));
 
-    const now = h("b");
-    const status = h("p", { className: "status" });
-    const note = h("p", { className: "note", role: "alert", hidden: true });
-    const rows = curve.map((step, index) => h("tr", {}, h("td", {}, this._range(curve, index)),
-      h("td", {}, `${step.temperature} ${this._data.unit}`), h("td", {}, label(step.hvac_mode))));
-    const update = () => {
-      const state = this._data.heat_pump;
-      setText(now, state.outdoor === null ? "–" : `${this._temperature(state.outdoor)} ${this._data.unit}`);
-      setText(status, CURVE_STATUS[state.status] || state.status);
-      note.hidden = !state.error;
-      setText(note, state.error || "");
-      rows.forEach((row, index) => { row.className = index === state.step && state.config.curve_enabled ? "now" : ""; });
-    };
-    update();
-    this._live.push({ entities: [], update, data: update });
-    cards.push(h("section", { className: "card" }, h("h2", {}, "Heating curve"),
-      h("div", { className: "graph" }, h("div", { className: "head" }, now, h("span", {}, "outdoors"))), status, note,
-      h("table", { style: "margin-top:12px" }, h("thead", {}, h("tr", {}, ["Outdoors", "Heating", "Mode"].map((t) => h("th", {}, t)))), h("tbody", {}, rows))));
+    if (curveOn) {
+      const now = h("b");
+      const status = h("p", { className: "status" });
+      const note = h("p", { className: "note", role: "alert", hidden: true });
+      const withMode = !heating.target?.startsWith("number.");
+      const rows = curve.map((step, index) => h("tr", {}, h("td", {}, this._range(curve, index)),
+        h("td", {}, `${step.temperature} ${this._data.unit}`), withMode ? h("td", {}, label(step.hvac_mode)) : null));
+      const update = () => {
+        const state = latest();
+        setText(now, state.outdoor === null ? "–" : `${this._temperature(state.outdoor)} ${this._data.unit}`);
+        setText(status, CURVE_STATUS[state.status] || state.status);
+        note.hidden = !state.error;
+        setText(note, state.error || "");
+        rows.forEach((row, index) => { row.className = index === state.step ? "now" : ""; });
+      };
+      update();
+      this._live.push({ entities: [], update, data: update });
+      cards.push(h("section", { className: "card" }, h("h2", {}, "Heating curve"),
+        h("div", { className: "graph" }, h("div", { className: "head" }, now, h("span", {}, "outdoors"))), status, note,
+        h("table", { style: "margin-top:12px" }, h("thead", {}, h("tr", {}, ["Outdoors", "Heating", ...(withMode ? ["Mode"] : [])].map((t) => h("th", {}, t)))), h("tbody", {}, rows))));
+    }
+
+    if (details.length || (outdoor && !curveOn)) {
+      const facts = h("ul", { className: "facts" }, [...(outdoor && !curveOn ? [outdoor] : []), ...details].map((entityId) => {
+        const value = h("span");
+        const update = () => setText(value, this._plainState(entityId));
+        update();
+        this._live.push({ entities: [entityId], update });
+        return h("li", {}, h("span", {}, this._name(entityId)), value);
+      }));
+      cards.push(h("section", { className: "card" }, h("h2", {}, "Status"), facts));
+    }
+
+    const known = (this._floors || []).flatMap((floor) => floor.areas).filter((area) => areas.includes(area.area_id));
+    const rows = known.map((area) => {
+      const actual = h("td");
+      const set = h("td");
+      const update = () => {
+        setText(actual, this._temperature(area.temperature ? temperature(this._value(area.temperature, null, this._hass.states[area.temperature])) : null));
+        setText(set, this._temperature(area.climate ? number(this._hass.states[area.climate]?.attributes.temperature) : null));
+      };
+      update();
+      this._live.push({ entities: [area.temperature, area.climate].filter(Boolean), update });
+      return h("tr", {}, h("td", {}, area.name), actual, set);
+    });
+    cards.push(h("section", { className: "card" }, h("h2", {}, "Areas"), rows.length
+      ? h("table", { style: "margin-top:12px" }, h("thead", {}, h("tr", {}, ["Area", `Actual (${this._data.unit})`, `Set (${this._data.unit})`].map((t) => h("th", {}, t)))), h("tbody", {}, rows))
+      : h("p", { className: "status" }, "No area is assigned to this heat source yet.")));
 
     const series = [];
+    const add = (circuit, title) => {
+      if (circuit.target) series.push({ entity: circuit.target, name: `${title} set` });
+      else if (circuit.regulation) series.push({ entity: circuit.regulation, attribute: "temperature", name: `${title} set` });
+      if (circuit.actual) series.push({ entity: circuit.actual, name: `${title} actual` });
+      else if (circuit.regulation) series.push({ entity: circuit.regulation, attribute: "current_temperature", name: `${title} actual` });
+    };
     if (outdoor) series.push({ entity: outdoor, name: "Outdoors" });
-    if (heating.regulation) {
-      series.push(heating.target ? { entity: heating.target, name: "Heating set" }
-        : { entity: heating.regulation, attribute: "temperature", name: "Heating set" });
-      series.push(heating.actual ? { entity: heating.actual, name: "Heating actual" }
-        : { entity: heating.regulation, attribute: "current_temperature", name: "Heating actual" });
-    }
-    if (series.length > 1)
+    if (this._used(heating)) add(heating, "Heating");
+    else add(water, "Hot water");
+    if (series.length)
       cards.push(h("section", { className: "card wide" }, h("h2", {}, "Last 24 hours"), this._graph(series, { tall: true })));
-    this._page.replaceChildren(h("div", { className: "grid" }, cards));
+    this._page.replaceChildren(
+      sources.length > 1 ? h("div", { className: "chips", role: "group", "aria-label": "Heat source" }, sources.map((source) =>
+        h("button", { "aria-pressed": String(source === current), onclick: () => { this._source = source.config.id; this._render(); } }, source.config.name)))
+        : h("h2", { style: "font-weight:400;margin:0 0 16px" }, name),
+      h("div", { className: "grid" }, cards));
     this._startGraphs();
+  }
+
+  _noSources() {
+    return h("div", { className: "empty" }, h("h2", {}, "No heat sources yet"),
+      h("p", {}, "Add your heat pump, gas boiler or whatever heats your home, and assign the areas it heats."),
+      this._admin ? h("div", { className: "row" }, h("button", { className: "btn", onclick: () => { this._openSetup("sources"); this._editSource(null); } }, "Add heat source")) : null);
+  }
+
+  _used(circuit) {
+    return !!(circuit.regulation || circuit.actual || circuit.target);
+  }
+
+  _plainState(entityId) {
+    const state = this._hass.states[entityId];
+    if (!state || ["unavailable", "unknown"].includes(state.state)) return "–";
+    if (this._hass.formatEntityState) return this._hass.formatEntityState(state);
+    return `${label(state.state)} ${state.attributes.unit_of_measurement || ""}`.trim();
   }
 
   _range(curve, index) {
@@ -893,6 +956,7 @@ class CentralHeatingManagementPanel extends HTMLElement {
   }
 
   _circuitCard(title, circuit) {
+    if (!circuit.regulation) return h("section", { className: "card" }, h("h2", {}, title), this._dial(circuit));
     const domain = circuit.regulation.split(".")[0];
     const select = h("select", {
       "aria-label": `${title} mode`,
@@ -922,8 +986,8 @@ class CentralHeatingManagementPanel extends HTMLElement {
 
   _setupTabs() {
     return h("div", { className: "chips", role: "group", "aria-label": "Setup section" },
-      [["rooms", "Rooms"], ["pump", "Heat pump"], ["curve", "Heating curve"], ["views", "Floor views"]].map(([id, text]) =>
-        h("button", { "aria-pressed": String(this._setup === id), onclick: () => this._openSetup(id) }, text)));
+      [["rooms", "Rooms"], ["sources", "Heat sources"], ["views", "Floor views"]].map(([id, text]) =>
+        h("button", { "aria-pressed": String(this._setup === id || (id === "sources" && ["source", "curve"].includes(this._setup))), onclick: () => this._openSetup(id) }, text)));
   }
 
   /** A select that keeps a chosen entity even if it is missing at the moment. */
@@ -954,37 +1018,162 @@ class CentralHeatingManagementPanel extends HTMLElement {
     return h("div", { className: "row" }, button, message);
   }
 
-  async _setupPump() {
+  async _setupSources() {
+    const { sources } = this._data;
+    if (!sources.length) return this._noSources();
+    const areas = this._floors.flatMap((floor) => floor.areas);
+    const names = (ids) => areas.filter((area) => ids.includes(area.area_id)).map((area) => area.name).join(", ");
+    const mapped = new Set(sources.flatMap((source) => source.config.areas));
+    const open = areas.filter((area) => area.climate && !mapped.has(area.area_id));
+    return h("div", {},
+      h("div", { className: "row", style: "margin-bottom:16px" },
+        h("button", { className: "btn", onclick: () => this._editSource(null) }, "Add heat source")),
+      open.length ? h("p", { className: "status", style: "margin:0 0 16px" }, `Areas with a thermostat but without a heat source: ${open.map((area) => area.name).join(", ")}`) : null,
+      h("div", { className: "card list" }, sources.map(({ config }) => h("div", { className: "item" },
+        h("div", {}, h("h2", {}, config.name),
+          h("p", {}, KINDS[config.kind]),
+          h("p", {}, config.areas.length ? `Areas: ${names(config.areas)}` : "No areas assigned")),
+        this._curveEntity(config) ? h("button", { className: "btn plain", "aria-label": `Heating curve of ${config.name}`,
+          onclick: () => { this._editing = config.id; this._openSetup("curve"); } }, `Heating curve: ${config.curve_enabled ? "on" : "off"}`) : null,
+        h("button", { className: "btn plain", "aria-label": `Edit ${config.name}`, onclick: () => this._editSource(config.id) }, "Edit")))));
+  }
+
+  _curveEntity({ heating }) {
+    return [heating.target, heating.regulation].find((id) => id && ["number", "climate"].includes(id.split(".")[0])) || null;
+  }
+
+  _editSource(id) {
+    this._editing = id;
+    this._openSetup("source");
+  }
+
+  _back(name) {
+    return h("div", { className: "row", style: "margin-bottom:16px" },
+      h("button", { className: "btn plain", style: "padding-left:0", onclick: () => this._openSetup("sources") }, "Back to heat sources"),
+      name ? h("strong", {}, name) : null);
+  }
+
+  async _setupSource() {
     const options = await this._loadOptions();
     if (!options) return null;
-    const { config } = this._data.heat_pump;
+    const old = this._data.sources.find((source) => source.config.id === this._editing)?.config;
+    const none = { regulation: null, actual: null, target: null };
     const field = (text, input, hint) =>
       h("div", { className: "field" }, h("label", {}, text, input), hint ? h("p", { className: "hint" }, hint) : null);
-    const circuit = (part, regulations) => {
-      const now = config[part];
-      return {
-        regulation: this._entitySelect([["", regulations]], now.regulation, "Not used"),
-        actual: this._entitySelect([["", options.temperature_sensors]], now.actual, "From the regulation"),
-        target: this._entitySelect([["Numbers", options.setpoints], ["Sensors, display only", options.temperature_sensors]], now.target, "From the regulation"),
+
+    const device = this._entitySelect([["", options.source_devices.map((item) => ({ entity_id: item.device_id, name: item.name }))]],
+      old?.device_id, options.source_devices.length ? "Choose a device" : "No heat pump or boiler found");
+    const body = h("div");
+    let form = null;
+
+    // Entities of the chosen device come first, everything else stays available below.
+    const build = (config, own) => {
+      const mine = new Set(own.map((item) => item.entity_id));
+      const groups = (lists) => {
+        const all = lists.flat();
+        return [["This device", all.filter((item) => mine.has(item.entity_id))], ["All others", all.filter((item) => !mine.has(item.entity_id))]];
       };
+      const circuit = (part, regulations) => ({
+        regulation: this._entitySelect(groups([regulations]), config[part].regulation, "Nothing, display only"),
+        actual: this._entitySelect(groups([options.temperature_sensors]), config[part].actual, 'From "Controlled by"'),
+        target: this._entitySelect(groups([options.setpoints, options.temperature_sensors]), config[part].target, 'From "Controlled by"'),
+      });
+      const name = h("input", { type: "text", maxLength: 100, value: config.name || "" });
+      const kind = h("select", {}, Object.entries(KINDS).map(([value, text]) => h("option", { value }, text)));
+      kind.value = config.kind;
+      const heating = circuit("heating", options.regulations.filter((item) => item.entity_id.startsWith("climate.")));
+      const water = circuit("hot_water", options.regulations);
+      const outdoor = this._entitySelect(groups([options.temperature_sensors]), config.outdoor_sensor, "Not used");
+
+      const pick = (id, text, selected, small) => h("label", { className: "pick" },
+        h("input", { type: "checkbox", checked: selected.has(id), onchange: (event) => event.target.checked ? selected.add(id) : selected.delete(id) }),
+        h("span", {}, text, small ? h("small", {}, small) : null));
+      const areas = new Set(config.areas);
+      const owner = new Map(this._data.sources.filter((source) => source.config.id !== old?.id)
+        .flatMap((source) => source.config.areas.map((area) => [area, source.config.name])));
+      const areaLists = this._floors.filter((floor) => floor.areas.length).map((floor) => {
+        const list = h("div", { className: "picks", style: "margin-bottom:12px" });
+        const draw = () => list.replaceChildren(...floor.areas.map((area) =>
+          pick(area.area_id, area.name, areas, owner.has(area.area_id) ? `Now heated by ${owner.get(area.area_id)}, will be moved` : "")));
+        draw();
+        return h("fieldset", { style: "margin-bottom:8px" }, h("legend", { style: "width:100%" }, h("span", { className: "row" }, floor.name,
+          h("button", { className: "btn plain push", "aria-label": `Choose all areas with a thermostat on ${floor.name}`, onclick: () => {
+            for (const area of floor.areas) if (area.climate) areas.add(area.area_id);
+            draw();
+          } }, "All with thermostat"))), list);
+      });
+      const details = new Set(config.details);
+      const shown = [...own];
+      for (const id of details) if (!mine.has(id)) shown.push({ entity_id: id, name: this._name(id) });
+      const read = (part) => Object.fromEntries(Object.entries(part).map(([key, el]) => [key, el.value || null]));
+
+      form = h("div", {},
+        field("Name", name), field("Type", kind),
+        h("h3", {}, "Heating"),
+        field("Controlled by", heating.regulation, "A climate entity of this heat source, not of a room. Choose nothing if it only has sensors."),
+        field("Actual temperature", heating.actual), field("Set temperature", heating.target),
+        h("h3", {}, "Hot water"),
+        field("Controlled by", water.regulation),
+        field("Actual temperature", water.actual), field("Set temperature", water.target),
+        h("h3", {}, "Outdoors"), field("Outdoor temperature", outdoor, "Needed for the heating curve."),
+        h("h3", {}, "Areas heated by it"), areaLists,
+        shown.length ? [h("h3", {}, "Also show"), h("div", { className: "picks", style: "margin-bottom:18px" },
+          shown.map((item) => pick(item.entity_id, item.name, details, this._plainState(item.entity_id))))] : null,
+        h("div", { className: "row" }, this._saveRow(async () => {
+          if (!name.value.trim()) return "Enter a name.";
+          const source = {
+            name: name.value, kind: kind.value, device_id: device.value || null, heating: read(heating), hot_water: read(water),
+            outdoor_sensor: outdoor.value || null, areas: [...areas], details: [...details],
+          };
+          if (!this._used(source.heating) && !this._used(source.hot_water)) return "Choose at least one temperature for heating or hot water.";
+          if (old) source.id = old.id;
+          const { id } = await this._ws("source/save", { source });
+          this._source = id;
+          this._openSetup("sources");
+          return "";
+        }), old ? h("button", { className: "btn danger push", onclick: () => this._confirmDeleteSource(old) }, "Delete") : null));
+      body.replaceChildren(form);
     };
-    const heating = circuit("heating", options.regulations.filter((item) => item.entity_id.startsWith("climate.")));
-    const water = circuit("hot_water", [...options.regulations].sort((a, b) =>
-      b.entity_id.startsWith("water_heater.") - a.entity_id.startsWith("water_heater.")));
-    const outdoor = this._entitySelect([["", options.temperature_sensors]], config.outdoor_sensor, "Not used");
-    const read = (part) => Object.fromEntries(Object.entries(part).map(([key, el]) => [key, el.value || null]));
-    return h("div", { className: "card form" },
-      h("h3", {}, "Heating"),
-      field("Regulation", heating.regulation, "The climate entity of the heat pump, not of a room."),
-      field("Actual temperature", heating.actual), field("Set temperature", heating.target),
-      h("h3", {}, "Hot water"),
-      field("Regulation", water.regulation),
-      field("Actual temperature", water.actual), field("Set temperature", water.target),
-      h("h3", {}, "Outdoors"),
-      field("Outdoor temperature", outdoor, "Used by the heating curve."),
-      this._saveRow(() => this._ws("heat_pump/save", {
-        config: { heating: read(heating), hot_water: read(water), outdoor_sensor: outdoor.value || null },
-      }).then(() => "")));
+
+    const propose = async (fresh) => {
+      if (!device.value) return;
+      let found;
+      try {
+        found = await this._ws("source/propose", { device_id: device.value });
+      } catch (err) {
+        body.replaceChildren(h("p", { className: "error", role: "alert" }, err.message));
+        return;
+      }
+      build(fresh ? { ...found, areas: old?.areas || [] } : old, found.entities);
+    };
+    device.addEventListener("change", () => propose(true));
+    if (old?.device_id) await propose(false);
+    else if (old) build(old, []);
+    return h("div", {}, this._back(old?.name), h("div", { className: "card form" },
+      field("Device", device, "Choosing a device fills in everything below. For a gateway, the devices behind it are included."),
+      old ? null : h("button", { className: "btn plain", style: "padding-left:0", onclick: () => {
+        device.value = "";
+        build({ name: "", kind: "other", heating: none, hot_water: none, outdoor_sensor: null, areas: [], details: [] }, []);
+      } }, "My device is not in the list"),
+      body));
+  }
+
+  _confirmDeleteSource(config) {
+    const error = h("p", { className: "error", role: "alert", hidden: true });
+    this._show([h("h2", {}, `Delete ${config.name}?`),
+      h("p", {}, "The device keeps its current settings. Its heating curve and areas are removed here."), error,
+      h("div", { className: "row" },
+        h("button", { className: "btn plain push", onclick: () => this._dialog.close() }, "Cancel"),
+        h("button", { className: "btn danger", onclick: async () => {
+          try {
+            await this._ws("source/delete", { source_id: config.id });
+            this._dialog.close();
+            this._openSetup("sources");
+          } catch (err) {
+            setText(error, err.message);
+            error.hidden = false;
+          }
+        } }, "Delete heat source"))]);
   }
 
   /** Automations that also set the temperature of the heat pump. */
@@ -999,13 +1188,15 @@ class CentralHeatingManagementPanel extends HTMLElement {
       .filter((id) => this._hass.states[id]?.state === "on");
     const found = await Promise.all(ids.map(async (id) => {
       const { config } = await this._hass.callWS({ type: "automation/config", entity_id: id });
-      return JSON.stringify(config).includes("climate.set_temperature") ? id : null;
+      return /climate\.set_temperature|number\.set_value/.test(JSON.stringify(config)) ? id : null;
     }));
     return found.filter(Boolean);
   }
 
   async _setupCurve() {
-    const { config } = this._data.heat_pump;
+    const config = this._data.sources.find((source) => source.config.id === this._editing)?.config;
+    if (!config) return this._setupSources();
+    const withMode = !config.heating.target?.startsWith("number.");
     const unit = this._data.unit;
     const available = this._hass.states[config.heating.regulation]?.attributes.hvac_modes || [];
     const modes = ["heat", "auto", "cool", "heat_cool"].filter((mode) =>
@@ -1027,7 +1218,7 @@ class CentralHeatingManagementPanel extends HTMLElement {
       return h("tr", {},
         h("td", {}, from === null ? "–" : `${from} ${unit}`),
         h("td", {}, last ? "and above" : input("below", "Outdoors below")),
-        h("td", {}, input("temperature", "Heating temperature")), h("td", {}, mode),
+        h("td", {}, input("temperature", "Heating temperature")), withMode ? h("td", {}, mode) : null,
         h("td", {}, last || steps.length < 2 ? "" : h("button", {
           className: "btn danger", "aria-label": `Remove step ${index + 1}`,
           onclick: () => { steps = steps.filter((other) => other !== step); draw(); },
@@ -1045,36 +1236,35 @@ class CentralHeatingManagementPanel extends HTMLElement {
     const check = async () => {
       let rivals = [];
       try {
-        rivals = await this._rivals(config.heating.regulation);
+        rivals = await this._rivals(this._curveEntity(config));
       } catch (err) {
         /* Only a hint, the curve works without it. */
       }
       warning.hidden = !rivals.length;
       warning.replaceChildren(
-        h("p", { style: "margin:0 0 8px" }, "These automations also set the temperature of this heat pump. Turn them off when you use the curve, so that only one of them decides:"),
+        h("p", { style: "margin:0 0 8px" }, "These automations also set the temperature of this heat source. Turn them off when you use the curve, so that only one of them decides:"),
         h("ul", { style: "margin:0 0 8px" }, rivals.map((id) => h("li", {}, this._name(id)))),
         h("button", { className: "btn", onclick: async () => {
           if (await this._call("automation", "turn_off", { entity_id: rivals })) warning.hidden = true;
         } }, `Turn off ${rivals.length} ${rivals.length === 1 ? "automation" : "automations"}`));
     };
     check();
-    const missing = !config.heating.regulation || !config.outdoor_sensor;
-    return h("div", { className: "card form" },
-      missing ? h("p", { className: "note", style: "margin:0 0 18px" }, "First choose the heating and the outdoor temperature under Heat pump.") : null,
+    return h("div", {}, this._back(`Heating curve of ${config.name}`), h("div", { className: "card form" },
+      config.outdoor_sensor ? null : h("p", { className: "note", style: "margin:0 0 18px" }, "First choose an outdoor temperature for this heat source under Edit."),
       warning,
       h("label", { className: "check" }, enabled, "Set the heating from the outdoor temperature"),
       h("p", { className: "hint", style: "margin:-8px 0 18px" }, "The heating is set whenever the outdoor temperature changes. A manual change lasts until then. If the heating is off, it stays off."),
       h("div", { style: "overflow-x:auto" }, h("table", {}, h("thead", {}, h("tr", {},
-        ["Outdoors from", `To below (${unit})`, `Heating (${unit})`, "Mode", ""].map((text) => h("th", {}, text)))), body)),
+        ["Outdoors from", `To below (${unit})`, `Heating (${unit})`, ...(withMode ? ["Mode"] : []), ""].map((text) => h("th", {}, text)))), body)),
       h("div", { style: "margin:8px 0 18px" }, add),
       this._saveRow(async () => {
         if (steps.some((step, index) => step.temperature === null || (index < steps.length - 1 && step.below === null)))
           return "Fill in every temperature.";
         if (steps.some((step, index) => index && index < steps.length - 1 && step.below <= steps[index - 1].below))
           return "The outdoor temperatures have to rise from step to step.";
-        await this._ws("heat_pump/save", { config: { curve_enabled: enabled.checked, curve: steps } });
+        await this._ws("source/save", { source: { id: config.id, curve_enabled: enabled.checked, curve: steps } });
         return "";
-      }));
+      })));
   }
 
   async _setupViews() {
@@ -1106,11 +1296,11 @@ class CentralHeatingManagementPanel extends HTMLElement {
   _renderSetup() {
     if (this._setup !== "rooms") {
       if (this._shown === `setup-${this._setup}`) return;
-      if (this._setup === "views" && !this._floors) return;
+      if (!this._floors) return;
       this._shown = `setup-${this._setup}`;
       const body = h("div", {}, h("p", { className: "status" }, "Loading…"));
       this._page.replaceChildren(this._setupTabs(), body);
-      const build = { pump: "_setupPump", curve: "_setupCurve", views: "_setupViews" }[this._setup];
+      const build = { sources: "_setupSources", source: "_setupSource", curve: "_setupCurve", views: "_setupViews" }[this._setup];
       this[build]().then((content) => content && body.replaceChildren(content));
       return;
     }

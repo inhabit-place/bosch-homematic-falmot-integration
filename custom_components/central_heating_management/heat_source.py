@@ -1,4 +1,4 @@
-"""Set the heating temperature of a heat pump from the outdoor temperature."""
+"""A heat pump, boiler or other heat source with its heating curve."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
+
+from .proposal import plausible
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,6 +36,11 @@ DEFAULT_CURVE: list[dict[str, Any]] = [
 
 _CIRCUIT: dict[str, str | None] = {"regulation": None, "actual": None, "target": None}
 DEFAULT_CONFIG: dict[str, Any] = {
+    "name": "Heat pump",
+    "kind": "heat_pump",
+    "device_id": None,
+    "areas": [],
+    "details": [],
     "heating": _CIRCUIT,
     "hot_water": _CIRCUIT,
     "outdoor_sensor": None,
@@ -50,13 +57,15 @@ def curve_step(curve: list[dict[str, Any]], outdoor: float) -> int:
     return len(curve) - 1
 
 
-class HeatPump:
-    """Hold the selected heat pump entities and apply the heating curve."""
+class HeatSource:
+    """Hold the entities of one heat source and apply its heating curve."""
 
-    def __init__(self, hass: HomeAssistant, notify: Callable[[], None]) -> None:
+    def __init__(
+        self, hass: HomeAssistant, notify: Callable[[], None], config: dict[str, Any]
+    ) -> None:
         """Initialize."""
         self.hass = hass
-        self.config: dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
+        self.config: dict[str, Any] = {**copy.deepcopy(DEFAULT_CONFIG), **config}
         self._notify = notify
         self._unsub: Callable[[], None] | None = None
         self._lock = asyncio.Lock()
@@ -67,9 +76,14 @@ class HeatPump:
         self.status = "disabled"
         self.error: str | None = None
 
-    def load(self, config: dict[str, Any]) -> None:
-        """Take over a saved configuration."""
-        self.config = {**copy.deepcopy(DEFAULT_CONFIG), **config}
+    @property
+    def curve_entity(self) -> str | None:
+        """Return what the curve sets: a climate entity or a number."""
+        heating = self.config["heating"]
+        for entity_id in (heating["target"], heating["regulation"]):
+            if entity_id and entity_id.split(".")[0] in ("number", "climate"):
+                return entity_id
+        return None
 
     @callback
     def async_start(self) -> None:
@@ -91,7 +105,7 @@ class HeatPump:
             )
 
     async def async_stop(self) -> None:
-        """Stop. The heat pump keeps its last temperature."""
+        """Stop. The heat source keeps its last temperature."""
         self._stopped = True
         if self._unsub:
             self._unsub()
@@ -132,7 +146,9 @@ class HeatPump:
             value = float(state.state) if state else None
         except ValueError:
             return None
-        return value if value is not None and math.isfinite(value) else None
+        if value is None or not math.isfinite(value) or not plausible(value):
+            return None
+        return value
 
     async def async_run(self) -> None:
         """Apply the curve if the outdoor temperature changed."""
@@ -145,7 +161,8 @@ class HeatPump:
     async def _async_apply(self) -> str:
         if not self.config["curve_enabled"]:
             return "disabled"
-        entity_id = self.config["heating"]["regulation"]
+        regulation = self.config["heating"]["regulation"]
+        entity_id = self.curve_entity
         if not entity_id or not self.config["outdoor_sensor"]:
             return "not_configured"
         if (outdoor := self.outdoor()) is None:
@@ -156,17 +173,27 @@ class HeatPump:
             self._last_try = None
         if (heating := self._state(entity_id)) is None:
             return "unavailable"
-        if heating.state == "off":
+        regulating = self._state(regulation)
+        if regulating and regulating.state == "off":
             # Somebody switched the heating off. That is not for the curve to undo.
             return "off"
         if not self._pending:
             return "error" if self.error else "ok"
 
         step = self.config["curve"][curve_step(self.config["curve"], outdoor)]
-        if (
-            heating.state == step["hvac_mode"]
-            and heating.attributes.get("temperature") == step["temperature"]
-        ):
+        data: dict[str, Any] = {"entity_id": entity_id}
+        if entity_id.startswith("climate."):
+            service = ("climate", "set_temperature")
+            data |= {"hvac_mode": step["hvac_mode"], "temperature": step["temperature"]}
+            done = (
+                heating.state == step["hvac_mode"]
+                and heating.attributes.get("temperature") == step["temperature"]
+            )
+        else:
+            service = ("number", "set_value")
+            data["value"] = step["temperature"]
+            done = heating.state == str(float(step["temperature"]))
+        if done:
             self._pending = False
             self.error = None
             return "ok"
@@ -175,16 +202,7 @@ class HeatPump:
             return "error" if self.error else "ok"
         self._last_try = now
         try:
-            await self.hass.services.async_call(
-                "climate",
-                "set_temperature",
-                {
-                    "entity_id": entity_id,
-                    "hvac_mode": step["hvac_mode"],
-                    "temperature": step["temperature"],
-                },
-                blocking=True,
-            )
+            await self.hass.services.async_call(*service, data, blocking=True)
         except (HomeAssistantError, ValueError) as err:
             self.error = str(err) or type(err).__name__
             _LOGGER.warning("Could not set %s: %s", entity_id, err)

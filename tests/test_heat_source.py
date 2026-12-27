@@ -1,10 +1,11 @@
 """Tests for the heating curve."""
 
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.central_heating_management import heat_pump as module
+from custom_components.central_heating_management import heat_source as module
 from custom_components.central_heating_management.const import DOMAIN
-from custom_components.central_heating_management.heat_pump import (
+from custom_components.central_heating_management.heat_source import (
     DEFAULT_CURVE,
     curve_step,
 )
@@ -36,9 +37,11 @@ async def hp(hass, ctl, clock, monkeypatch):  # noqa: F811
     pump(hass)
     hass.states.async_set(OUTDOOR, "7")
     circuit = {"regulation": PUMP, "actual": None, "target": None}
-    await ctl.async_save_heat_pump(
-        {"heating": circuit, "outdoor_sensor": OUTDOOR, "curve_enabled": True}
+    source_id = await ctl.async_save_source(
+        {"name": "Pump", "heating": circuit, "outdoor_sensor": OUTDOOR, "curve_enabled": True}
     )
+    ctl.heat_pump = ctl.sources[source_id]
+    ctl.save = lambda **data: ctl.async_save_source({"id": source_id, **data})
     await hass.async_block_till_done()
     return ctl
 
@@ -88,6 +91,8 @@ async def test_sensor_failure_keeps_temperature(hass, hp):
     await outdoor(hass, "unavailable")
     assert hp.heat_pump.status == "no_outdoor"
     await outdoor(hass, "nan")
+    await outdoor(hass, 3276.7)  # what a boiler without outdoor sensor reports
+    assert hp.heat_pump.status == "no_outdoor"
     await outdoor(hass, 7)
     assert len(hp.calls) == 1
 
@@ -110,16 +115,17 @@ async def test_failed_write_is_repeated_later(hass, hp, clock):  # noqa: F811
 
 
 async def test_disabled_and_reload(hass, hp):
-    await hp.async_save_heat_pump({"curve_enabled": False})
+    await hp.save(curve_enabled=False)
     await outdoor(hass, -20)
     assert len(hp.calls) == 1
     assert await hass.config_entries.async_reload(hp.entry.entry_id)
-    assert hass.data[DOMAIN].heat_pump.config["heating"]["regulation"] == PUMP
+    (source,) = hass.data[DOMAIN].sources.values()
+    assert source.config["heating"]["regulation"] == PUMP
 
 
 async def test_renamed_outdoor_sensor(hass, hp):
     entry = er.async_get(hass).async_get_or_create("sensor", "x", "1", suggested_object_id="o")
-    await hp.async_save_heat_pump({"outdoor_sensor": entry.entity_id})
+    await hp.save(outdoor_sensor=entry.entity_id)
     er.async_get(hass).async_update_entity(entry.entity_id, new_entity_id="sensor.new")
     await hass.async_block_till_done()
     assert hp.heat_pump.config["outdoor_sensor"] == "sensor.new"
@@ -129,7 +135,7 @@ async def test_websocket(hass, hp, hass_ws_client):
     client = await hass_ws_client(hass)
 
     async def save(**config):
-        await client.send_json_auto_id({"type": f"{DOMAIN}/heat_pump/save", "config": config})
+        await client.send_json_auto_id({"type": f"{DOMAIN}/source/save", "source": {"id": hp.heat_pump.config["id"], **config}})
         return await client.receive_json()
 
     step = {"temperature": 30, "hvac_mode": "heat"}
@@ -138,3 +144,60 @@ async def test_websocket(hass, hp, hass_ws_client):
         assert not (await save(curve=[{"below": x, **step} for x in limits]))["success"]
     assert not (await save(outdoor_sensor=None))["success"]  # the curve needs it
     assert (await save(outdoor_sensor=None, curve_enabled=False))["success"]
+
+
+async def test_several_sources(hass, hp):
+    circuit = {"regulation": PUMP, "actual": None, "target": None}
+    with pytest.raises(HomeAssistantError, match="already belongs to Pump"):
+        await hp.async_save_source({"name": "Copy", "heating": circuit})
+    await hp.save(areas=["living", "bath"])
+    sensors = {"regulation": None, "actual": "sensor.flow", "target": "sensor.flow_set"}
+    boiler = await hp.async_save_source(
+        {"name": "Boiler", "kind": "gas_boiler", "heating": sensors, "areas": ["bath"]}
+    )
+    assert hp.heat_pump.config["areas"] == ["living"]  # one source per area
+    with pytest.raises(HomeAssistantError, match="can be set"):
+        await hp.async_save_source(
+            {"id": boiler, "outdoor_sensor": OUTDOOR, "curve_enabled": True}
+        )
+    names = [s["config"]["name"] for s in hp.async_snapshot()["sources"]]
+    assert names == ["Boiler", "Pump"]
+    await hp.async_delete_source(boiler)
+    await outdoor(hass, -20)
+    assert hp.calls[-1] == (45, "heat")
+    assert len(hp.sources) == 1
+
+
+async def test_curve_sets_a_number(hass, hp):
+    values = []
+
+    async def set_value(call):
+        values.append(call.data["value"])
+        hass.states.async_set("number.flow", str(float(call.data["value"])))
+
+    hass.services.async_register("number", "set_value", set_value)
+    hass.states.async_set("number.flow", "50.0")
+    await hp.save(heating={"regulation": None, "actual": None, "target": "number.flow"})
+    assert values == [32]
+    await outdoor(hass, 8)
+    await outdoor(hass, 2)
+    assert values == [32, 35]
+
+
+async def test_heat_pump_of_version_0_5_is_kept(hass, hass_storage):
+    old = {
+        "heating": {"regulation": PUMP, "actual": None, "target": None},
+        "hot_water": {"regulation": None, "actual": None, "target": None},
+        "outdoor_sensor": OUTDOOR,
+        "curve_enabled": False,
+        "curve": DEFAULT_CURVE,
+    }
+    data = {"rooms": [], "settings": {}, "heat_pump": old}
+    hass_storage[DOMAIN] = {"version": 1, "key": DOMAIN, "data": data}
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    (source,) = hass.data[DOMAIN].sources.values()
+    assert source.config["heating"]["regulation"] == PUMP
+    assert source.config["areas"] == []
+    await hass.config_entries.async_unload(entry.entry_id)

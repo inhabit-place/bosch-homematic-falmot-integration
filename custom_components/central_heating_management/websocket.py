@@ -20,6 +20,7 @@ from .discovery import (
     async_find_thermostats,
 )
 from .floors import HIDDEN
+from .proposal import async_find_source_devices, async_propose
 
 
 def _range(low: float, high: float) -> vol.All:
@@ -77,8 +78,14 @@ def _curve(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return steps
 
 
-HEAT_PUMP_SCHEMA = vol.Schema(
+SOURCE_SCHEMA = vol.Schema(
     {
+        vol.Optional("id"): str,
+        vol.Optional("name"): vol.All(str, vol.Strip, vol.Length(min=1, max=100)),
+        vol.Optional("kind"): vol.In(["heat_pump", "gas_boiler", "other"]),
+        vol.Optional("device_id"): vol.Maybe(str),
+        vol.Optional("areas"): [str],
+        vol.Optional("details"): [cv.entity_id],
         vol.Optional("heating"): CIRCUIT_SCHEMA,
         vol.Optional("hot_water"): CIRCUIT_SCHEMA,
         vol.Optional("outdoor_sensor"): vol.Maybe(cv.entity_domain("sensor")),
@@ -111,7 +118,9 @@ def async_register(hass: HomeAssistant) -> None:
         ws_save_settings,
         ws_floors,
         ws_save_views,
-        ws_save_heat_pump,
+        ws_save_source,
+        ws_delete_source,
+        ws_propose,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -163,6 +172,7 @@ def ws_options(
             "temperature_sensors": async_find_temperature_sensors(hass),
             "channels": async_find_channels(hass),
             "regulations": async_find_regulations(hass),
+            "source_devices": async_find_source_devices(hass),
             "setpoints": async_find_setpoints(hass),
         },
     )
@@ -279,30 +289,48 @@ async def ws_save_views(
 
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): f"{DOMAIN}/heat_pump/save",
-        vol.Required("config"): HEAT_PUMP_SCHEMA,
+        vol.Required("type"): f"{DOMAIN}/source/save",
+        vol.Required("source"): SOURCE_SCHEMA,
     }
 )
 @websocket_api.require_admin
 @websocket_api.async_response
-async def ws_save_heat_pump(
+async def ws_save_source(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Change the heat pump configuration."""
+    """Create or change a heat source."""
     if (controller := _controller(hass, connection, msg)) is None:
         return
-    config = msg["config"]
-    merged = {**controller.heat_pump.config, **config}
-    regulation = merged["heating"]["regulation"] or ""
-    if merged["curve_enabled"] and not (
-        regulation.startswith("climate.") and merged["outdoor_sensor"]
-    ):
-        connection.send_error(
-            msg["id"],
-            "invalid_config",
-            "The heating curve needs a climate entity for the heating and an "
-            "outdoor temperature sensor.",
-        )
+    try:
+        source_id = await controller.async_save_source(msg["source"])
+    except RoomError as err:
+        connection.send_error(msg["id"], "invalid_source", str(err))
         return
-    await controller.async_save_heat_pump(config)
+    connection.send_result(msg["id"], {"id": source_id})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/source/delete", vol.Required("source_id"): str}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_delete_source(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Delete a heat source."""
+    if (controller := _controller(hass, connection, msg)) is None:
+        return
+    await controller.async_delete_source(msg["source_id"])
     connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/source/propose", vol.Required("device_id"): str}
+)
+@websocket_api.require_admin
+@callback
+def ws_propose(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return a proposal for the setup of a device."""
+    connection.send_result(msg["id"], async_propose(hass, msg["device_id"]))

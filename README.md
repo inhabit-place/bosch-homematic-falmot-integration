@@ -4,7 +4,7 @@ A Home Assistant integration that brings the heating of a house onto one page, *
 
 - **Floors:** every floor with the areas that have a temperature, created automatically
 - **Rooms:** regulates HmIP-FALMOT-C12 floor heating channels with Bosch Smart Home thermostats
-- **Heat pump:** heating and hot water, and a heating curve that follows the outdoor temperature
+- **Heat sources:** any number of heat pumps, boilers and others, with heating, hot water, the areas they heat and a heating curve that follows the outdoor temperature
 
 ## Requirements
 
@@ -64,17 +64,22 @@ Every floor that has areas with a temperature gets a view. Areas with a thermost
 
 The temperature of an area comes from the first of these that exists: your choice under **Setup > Floor views**, the temperature sensor in the settings of the area, the room set up here, a room sensor in the area, its thermostat. Temperatures of disks, inverters or pipes are not used automatically. A device without an area counts if it is named after one, like "Guest Room thermostat".
 
-## Heat pump
+## Heat sources
 
-Under **Setup > Heat pump**, choose what regulates the heating and the hot water, and the outdoor temperature sensor. The actual and set temperatures come from the regulation unless you choose other entities.
+Under **Setup > Heat sources**, add each heat pump, boiler or other device that produces heat. Choose the device and everything else is filled in from it: what controls the heating and the hot water, the actual and set temperatures, the outdoor temperature and further values to show. A gateway includes the devices behind it. Check the proposal and change what does not fit.
 
-Under **Setup > Heating curve**, choose a heating temperature and mode for each outdoor temperature range. When the curve is on:
+- A device that only has sensors, like a gas boiler behind a Bosch K 40 RF gateway, is shown but can't be controlled.
+- Tick the areas each source heats. An area belongs to one source.
+
+### Heating curve
+
+Each source whose heating temperature can be set (a climate or number entity) has its own heating curve. Choose a heating temperature and mode for each outdoor temperature range. When the curve is on:
 
 - The heating is set whenever the outdoor temperature changes. A manual change lasts until then.
 - If the heating is switched off, the curve does not switch it on.
 - Without an outdoor temperature, the last setting stays.
 
-The page lists automations that set the temperature of the same heat pump and can turn them off, so that only one of them decides.
+The page lists automations that set the temperature of the same source and can turn them off, so that only one of them decides.
 
 ## How the level is calculated
 
