@@ -42,6 +42,14 @@ DEBOUNCE_SECONDS: Final = 2
 LEVEL_TOLERANCE: Final = 2.0  # %
 VERIFY_AFTER: Final = 120  # s after a write until the reported level must match
 HOLD_CONFIRMED_AFTER: Final = 300  # s with a matching level until it counts as held
-RETRY_INTERVAL: Final = 300  # s before a lost level is sent again
-MAX_REVERTS: Final = 3  # lost levels in a row until the channel is flagged
-BACKOFF_INTERVAL: Final = 3600  # s between automatic writes to a flagged channel
+RETRY_INTERVAL: Final = 120  # s before a lost level is sent again
+MAX_REVERTS: Final = 5  # lost levels in a row until the channel is flagged
+BACKOFF_INTERVAL: Final = 600  # s between automatic writes to a flagged channel
+
+# A FALMOT without a wall thermostat closes the valve about 770 s after the last
+# level it received (seen on firmware 1.6.2). Refreshing every 300 s leaves room for
+# one refresh to get lost.
+REFRESH_INTERVAL: Final = 300
+# The Homematic integration does not send a value that is already set, so a refresh
+# has to differ a little.
+REFRESH_STEP: Final = 0.5  # %

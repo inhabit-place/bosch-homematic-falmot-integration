@@ -38,13 +38,11 @@ The valves are not regulated between steps 2 and 3 if the old version no longer 
 
 ## Test one channel first
 
-Some FALMOT devices drop a level that was set from outside after less than a minute. Check yours before you rely on this:
-
 1. Add one room with one channel and switch it to **Manual**.
 2. Set the slider to 50 %.
-3. Wait at least 30 minutes. The level must still be 50 %.
+3. Wait at least 30 minutes. The level must still be about 50 %.
 
-If it falls back, turn off hydraulic balancing for the FALMOT in OpenCCU and remove direct links between the channel and Homematic wall thermostats, then test again. If it still falls back, the device does not accept external control and this integration can't change that.
+If it falls back, remove direct links between the channel and Homematic wall thermostats in OpenCCU and turn off hydraulic balancing, then test again.
 
 ## Set up the rooms
 
@@ -89,11 +87,12 @@ The values can be changed on the **Settings** tab. If rooms settle too warm or t
 - **Thermostat off:** the valve closes. It opens again if the room falls below the frost protection temperature.
 - **Thermostat cooling:** the valve closes. Cooling through the floor is not supported.
 - **Thermostat unavailable:** the last level is kept for 30 minutes, then the emergency level (15 %) is used.
-- **Channel loses its level:** it is sent again after 5 minutes. After three losses in a row the room shows a warning and the integration retries once per hour, to protect the radio duty cycle and the motors. A change at the thermostat is still sent at once.
+- **Refresh:** a FALMOT without a wall thermostat closes the valve about 13 minutes after the last level it received (seen on firmware 1.6.2). The integration therefore sends the level of every open valve again every 5 minutes, changed by 0.5 %, because Homematic(IP) Local does not send unchanged values.
+- **Channel does not take over a level:** it is sent again after 2 minutes. After five times in a row the room shows a warning and the level is sent every 10 minutes. A change at the thermostat is still sent at once.
 
 ## Limits
 
-- The valves are only regulated while Home Assistant and OpenCCU are running. Otherwise the FALMOT does whatever its own firmware decides.
+- **If Home Assistant or OpenCCU stops, the valves close after about 13 minutes** and stay closed until it runs again. Keep that in mind for frost protection when nobody is home.
 - If all valves can be closed at the same time, make sure your pump or heat pump tolerates that, or set a lowest level for some rooms. The lowest level does not apply while a thermostat is off or cooling.
 - Deleting a room or removing the integration leaves the valves at their current level.
 

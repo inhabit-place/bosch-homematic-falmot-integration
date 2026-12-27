@@ -484,8 +484,8 @@ class CentralHeatingManagementPanel extends HTMLElement {
       if (by("read_only").length)
         lines.push(`Can't be controlled: ${names(by("read_only"))}. The FALMOT needs firmware 1.6 or later.`);
       if (by("not_holding").length)
-        lines.push(`Does not keep the level it is given: ${names(by("not_holding"))}. ` +
-          "Check in OpenCCU that hydraulic balancing is off and that no wall thermostat is linked to the channel.");
+        lines.push(`Did not take over the level several times in a row: ${names(by("not_holding"))}. ` +
+          "It is sent again every 10 minutes. If this message stays, check the radio connection of the FALMOT in OpenCCU and that no wall thermostat is linked to the channel.");
       for (const channel of by("error")) lines.push(`${channel.name}: ${channel.error}`);
     }
     return lines.join(" ");

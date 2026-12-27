@@ -111,7 +111,7 @@ async def test_level_follows_thermostat(hass, ctl, writes, clock):
     climate(hass, current=20.6, target=22.0)
     clock.now += 700
     await ctl.async_run()
-    assert writes == []
+    assert writes == [(CH1, 30.5), (CH2, 30.5)]  # only a refresh
 
 
 async def test_cold_room_opens_at_once_with_slow_correction(hass, ctl, writes):
@@ -122,6 +122,60 @@ async def test_cold_room_opens_at_once_with_slow_correction(hass, ctl, writes):
     assert writes == [(CH1, 100.0), (CH2, 100.0)]
 
 
+class Falmot:
+    """Closes a valve 770 s after the last level, like firmware 1.6.2."""
+
+    def __init__(self, hass, clock, lose_every=0):
+        self.hass, self.clock, self.lose_every = hass, clock, lose_every
+        self.level, self.received, self.calls, self.closed = 0.0, 0.0, 0, 0
+        hass.services.async_register("number", "set_value", self.set_value)
+
+    async def set_value(self, call):
+        value = call.data["value"]
+        if call.data["entity_id"] != CH1 or value == self.level:
+            return  # the Homematic integration skips unchanged values
+        self.calls += 1
+        if self.lose_every and self.calls % self.lose_every == 0:
+            return
+        self.level, self.received = value, self.clock.now
+        channel(self.hass, CH1, value)
+
+    def tick(self):
+        self.clock.now += 60
+        if self.level and self.clock.now - self.received >= 770:
+            self.level = 0.0
+            self.closed += 1
+            channel(self.hass, CH1, 0)
+
+
+@pytest.mark.parametrize("lose_every", [0, 2, 3])
+@pytest.mark.parametrize(("target", "level"), [(21.0, 20), (22.5, 50), (30, 100)])
+async def test_valve_stays_open_despite_device_timeout(
+    hass, ctl, clock, lose_every, target, level
+):
+    falmot = Falmot(hass, clock, lose_every)
+    await ctl.async_save_room(room(id=ctl.room_id, channels=[CH1]))
+    climate(hass, target=target)
+    for _ in range(15):
+        await ctl.async_run()
+        falmot.tick()
+    for _ in range(300):
+        await ctl.async_run()
+        falmot.tick()
+        assert abs(falmot.level - level) <= 0.5
+    assert falmot.closed == 0
+    assert ctl.async_snapshot()["rooms"][0]["channels"][0]["status"] == "ok"
+
+
+async def test_closed_valve_is_not_refreshed(hass, ctl, clock):
+    falmot = Falmot(hass, clock)
+    climate(hass, current=25)
+    for _ in range(60):
+        await ctl.async_run()
+        falmot.tick()
+    assert falmot.calls == 0
+
+
 async def test_slow_drift_is_not_lost(hass, ctl, writes, clock):
     await ctl.async_run()
     writes.clear()
@@ -129,7 +183,10 @@ async def test_slow_drift_is_not_lost(hass, ctl, writes, clock):
         climate(hass, current=round(20 - step * 0.05, 2))
         clock.now += 700
         await ctl.async_run()
-    assert writes and writes[0] == (CH1, 25.0)
+    # Refreshes repeat 20 until the change is large enough.
+    sent = [value for entity, value in writes if entity == CH1]
+    first = next(value for value in sent if value not in (20.0, 20.5))
+    assert first == 25.0
 
 
 @pytest.mark.parametrize(
@@ -168,8 +225,8 @@ async def test_lost_level_is_repeated_then_flagged(hass, ctl, writes, clock):
         channel(hass, CH1, 0)
     shown = ctl.async_snapshot()["rooms"][0]["channels"][0]
     assert shown["status"] == "not_holding"
-    # 3 quick attempts, then one per hour: neither radio nor motor is hammered.
-    assert 10 <= len(writes) <= 14
+    # Quick attempts first, then one every ten minutes.
+    assert 55 <= len(writes) <= 70
 
     # It recovers by itself once the device keeps the level.
     clock.now += 3600
@@ -186,7 +243,8 @@ async def test_missing_thermostat(hass, ctl, writes, clock):
     await ctl.async_run()
     clock.now += 29 * 60
     await ctl.async_run()
-    assert writes == []
+    assert writes == [(CH1, 20.5), (CH2, 20.5)]  # keeps the last level alive
+    writes.clear()
     assert ctl.async_snapshot()["rooms"][0]["status"] == "sensor_missing"
     clock.now += 120
     await ctl.async_run()
@@ -208,7 +266,7 @@ async def test_manual_and_monitor(hass, ctl, writes, clock):
     climate(hass, target=28)
     clock.now += 4000
     await ctl.async_run()
-    assert len(writes) == 2
+    assert writes[2:] == [(CH1, 63.5), (CH2, 63.5)]  # only a refresh
 
 
 async def test_unavailable_readonly_and_restored_channels(hass, ctl, writes):

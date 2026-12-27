@@ -43,6 +43,8 @@ from .const import (
     MODE_MANUAL,
     MODE_MONITOR,
     PLATFORM_HOMEMATIC,
+    REFRESH_INTERVAL,
+    REFRESH_STEP,
     RETRY_INTERVAL,
     STORAGE_KEY,
     STORAGE_VERSION,
@@ -72,7 +74,8 @@ def _number(value: Any) -> float | None:
 class ChannelRuntime:
     """What is known about one FALMOT channel since the start."""
 
-    commanded: float | None = None
+    wanted: float | None = None  # level the valve should have
+    commanded: float | None = None  # what was sent, can differ by REFRESH_STEP
     last_write: float | None = None
     reverts: int = 0
     revert_counted: bool = False
@@ -556,26 +559,29 @@ class HeatingController:
         for entity_id in room["channels"]:
             channel = self._channels_rt.setdefault(entity_id, ChannelRuntime())
             if level is None:
-                channel.commanded = None
+                channel.commanded = channel.wanted = None
                 continue
-            if self._must_write(entity_id, channel, level, force):
-                await self._async_write(entity_id, channel, level)
+            send = self._level_to_send(entity_id, channel, level, force)
+            if send is not None:
+                await self._async_write(entity_id, channel, send)
 
-    def _must_write(
+    def _level_to_send(
         self, entity_id: str, channel: ChannelRuntime, target: float, force: bool
-    ) -> bool:
-        """Check the reported level and decide if the channel needs a new one."""
+    ) -> float | None:
+        """Check the reported level and return the level to send, if any."""
         if not entity_id.startswith("number."):
-            return False
+            return None
         reported = self._channel_level(entity_id)
         if reported is None:
-            return False
+            return None
 
         since_write = (
             math.inf
             if channel.last_write is None
             else time.monotonic() - channel.last_write
         )
+        # Repeats the level the valve already has, see REFRESH_INTERVAL.
+        refresh = reported > 0 and since_write >= REFRESH_INTERVAL
         lost = (
             channel.commanded is not None
             and abs(reported - channel.commanded) > LEVEL_TOLERANCE
@@ -598,24 +604,32 @@ class HeatingController:
             target not in (0.0, 100.0) or abs(reported - target) < 0.5
         ):
             channel.commanded = reported
-            return False
+            if channel.wanted is None or abs(channel.wanted - reported) > LEVEL_TOLERANCE:
+                channel.wanted = reported
+            return channel.wanted if refresh else None
         if force:
-            return True
+            return target
         if channel.reverts >= MAX_REVERTS:
-            return since_write >= BACKOFF_INTERVAL
+            return target if since_write >= BACKOFF_INTERVAL else None
         if lost:
-            return since_write >= RETRY_INTERVAL
-        before = reported if channel.commanded is None else channel.commanded
+            return target if since_write >= RETRY_INTERVAL else None
+        before = reported if channel.wanted is None else channel.wanted
         changed = abs(target - before) >= self.settings["min_change"] or (
             target != before and target in (0.0, 100.0)
         )
-        return changed and since_write >= self.settings["write_interval"] * 60
+        if changed and since_write >= self.settings["write_interval"] * 60:
+            return target
+        return before if refresh else None
 
     async def _async_write(
         self, entity_id: str, channel: ChannelRuntime, level: float
     ) -> None:
         state = self._state(entity_id)
         assert state is not None
+        channel.wanted = level
+        reported = self._channel_level(entity_id)
+        if level > 0 and reported is not None and abs(reported - level) < REFRESH_STEP / 2:
+            level += REFRESH_STEP if level < 100 else -REFRESH_STEP
         channel.commanded = level
         channel.last_write = time.monotonic()
         channel.revert_counted = False
