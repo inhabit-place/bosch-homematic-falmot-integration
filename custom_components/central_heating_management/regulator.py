@@ -27,7 +27,6 @@ class PiRegulator:
         proportional_band: float,
         base_level: float = 0.0,
         reset_time: float = 0.0,
-        start_level: float | None = None,
         max_level: float = 100.0,
     ) -> float:
         """Return the level for an error in K, `elapsed` seconds after the last call.
@@ -41,9 +40,7 @@ class PiRegulator:
             return clamp(direct, 0, 100)
 
         if self.integral is None:
-            # Take over smoothly from the level the valve has now.
-            start = direct if start_level is None else start_level
-            self.integral = clamp(start - direct, -100, 100)
+            self.integral = 0.0
         else:
             raw = direct + self.integral
             # Do not wind up while the valve already is at its limit.

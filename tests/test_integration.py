@@ -5,9 +5,9 @@ from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
 )
 
-from custom_components.floor_heating_rooms import controller as controller_module
-from custom_components.floor_heating_rooms.const import DOMAIN
-from custom_components.floor_heating_rooms.discovery import async_find_thermostats
+from custom_components.central_heating_management import controller as controller_module
+from custom_components.central_heating_management.const import DOMAIN
+from custom_components.central_heating_management.discovery import async_find_thermostats
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
     area_registry as ar,
@@ -112,6 +112,14 @@ async def test_level_follows_thermostat(hass, ctl, writes, clock):
     clock.now += 700
     await ctl.async_run()
     assert writes == []
+
+
+async def test_cold_room_opens_at_once_with_slow_correction(hass, ctl, writes):
+    await ctl.async_save_settings(
+        {"proportional_band": 1, "base_level": 20, "reset_time": 720}
+    )
+    await ctl.async_run()  # 1 K too cold, valves closed
+    assert writes == [(CH1, 100.0), (CH2, 100.0)]
 
 
 async def test_slow_drift_is_not_lost(hass, ctl, writes, clock):
@@ -384,6 +392,37 @@ async def test_normal_users_can_only_look(hass, ctl, hass_ws_client, hass_read_o
         {"type": f"{DOMAIN}/room/set_mode", "room_id": ctl.room_id, "mode": "manual"}
     )
     assert (await client.receive_json())["error"]["code"] == "unauthorized"
+
+
+@pytest.mark.parametrize(("base_level", "band"), [(25, 2), (None, 1.0)])
+async def test_import_from_old_domain(hass, hass_storage, base_level, band):
+    settings = {"proportional_band": 2}
+    if base_level is not None:
+        settings["base_level"] = base_level
+    old_room = {**room(channels=[CH1]), "id": "r1", "name": "Living", "mode": "auto", "manual_level": 0}
+    hass_storage["floor_heating_rooms"] = {
+        "version": 1,
+        "key": "floor_heating_rooms",
+        "data": {"rooms": [old_room], "settings": settings, "integrals": {}},
+    }
+    old = MockConfigEntry(domain="floor_heating_rooms")
+    old.add_to_hass(hass)
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+
+    # Imported, but never regulates next to the old version.
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state.name == "SETUP_RETRY"
+    assert DOMAIN not in hass.data
+
+    # Deleting the old version also deletes its file.
+    await hass.config_entries.async_remove(old.entry_id)
+    del hass_storage["floor_heating_rooms"]
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    ctl = hass.data[DOMAIN]
+    assert list(ctl.rooms) == ["r1"]
+    assert ctl.settings["proportional_band"] == band
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_config_flow(hass):

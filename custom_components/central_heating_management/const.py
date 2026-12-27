@@ -1,13 +1,15 @@
-"""Constants for Floor Heating Rooms."""
+"""Constants for Central Heating Management."""
 
 from __future__ import annotations
 
 from typing import Final
 
-DOMAIN: Final = "floor_heating_rooms"
-PANEL_URL: Final = "floor-heating"
-PANEL_ELEMENT: Final = "floor-heating-rooms-panel"
-STATIC_URL: Final = "/floor_heating_rooms_static"
+DOMAIN: Final = "central_heating_management"
+NAME: Final = "Central Heating Management"
+OLD_DOMAIN: Final = "floor_heating_rooms"  # up to version 0.3
+PANEL_URL: Final = "central-heating"
+PANEL_ELEMENT: Final = "central-heating-management-panel"
+STATIC_URL: Final = "/central_heating_management_static"
 
 STORAGE_KEY: Final = DOMAIN
 STORAGE_VERSION: Final = 1

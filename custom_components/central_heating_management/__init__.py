@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
@@ -16,6 +18,7 @@ from homeassistant.loader import async_get_integration
 from . import websocket
 from .const import (
     DOMAIN,
+    OLD_DOMAIN,
     PANEL_ELEMENT,
     PANEL_URL,
     STATIC_URL,
@@ -36,8 +39,32 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+async def _async_import_old_rooms(hass: HomeAssistant) -> None:
+    """Take over rooms and settings saved under the old domain, once."""
+    store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+    if await store.async_load() is not None:
+        return
+    old_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, OLD_DOMAIN)
+    if (data := await old_store.async_load()) is None:
+        return
+    if "base_level" not in data.get("settings", {}):
+        # Version 0.1 used a different rule, its values would heat far too weakly.
+        data = {**data, "settings": {}, "integrals": {}}
+    await store.async_save(data)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Start the controller and add the panel to the sidebar."""
+    await _async_import_old_rooms(hass)
+    if any(
+        old.disabled_by is None for old in hass.config_entries.async_entries(OLD_DOMAIN)
+    ):
+        # Both would set the same valves. Home Assistant retries by itself.
+        raise ConfigEntryNotReady(
+            "Your rooms were imported. Delete the old integration "
+            "'Floor Heating Rooms' to start"
+        )
+
     controller = HeatingController(hass)
     await controller.async_start()
     hass.data[DOMAIN] = controller
@@ -48,7 +75,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         frontend_url_path=PANEL_URL,
         webcomponent_name=PANEL_ELEMENT,
         module_url=f"{STATIC_URL}/panel.js?v={integration.version}",
-        sidebar_title="Floor heating",
+        sidebar_title="Central Heating",
         sidebar_icon="mdi:heating-coil",
         require_admin=False,
     )

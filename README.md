@@ -1,6 +1,6 @@
-# Floor Heating Rooms
+# Central Heating Management
 
-A Home Assistant integration that regulates HmIP-FALMOT-C12 floor heating channels with Bosch Smart Home thermostats. It adds a **Floor heating** page to the sidebar that shows the actual temperature, set temperature and channel level of every room.
+A Home Assistant integration that regulates HmIP-FALMOT-C12 floor heating channels with Bosch Smart Home thermostats. It adds a **Central Heating** page to the sidebar that shows the actual temperature, set temperature and channel level of every room.
 
 ## Requirements
 
@@ -15,11 +15,22 @@ With HACS:
 
 1. In HACS, open the menu at the top right and choose **Custom repositories**.
 2. Paste the URL of this GitHub repository, choose the type **Integration** and add it.
-3. Search for **Floor Heating Rooms** in HACS, download it and restart Home Assistant.
+3. Search for **Central Heating Management** in HACS, download it and restart Home Assistant.
 
-Without HACS, copy `custom_components/floor_heating_rooms` into the `custom_components` folder of your Home Assistant configuration and restart.
+Without HACS, copy `custom_components/central_heating_management` into the `custom_components` folder of your Home Assistant configuration and restart.
 
-Then go to **Settings > Devices & services > Add integration**, choose **Floor Heating Rooms**, and open **Floor heating** in the sidebar.
+Then go to **Settings > Devices & services > Add integration**, choose **Central Heating Management**, and open **Central Heating** in the sidebar.
+
+## Update from Floor Heating Rooms (version 0.3 or older)
+
+The integration got a new name and a new internal ID, so Home Assistant sees it as a new one. **Don't delete the old integration first, that deletes your rooms.**
+
+1. Install the new version and restart Home Assistant.
+2. Add **Central Heating Management** under **Settings > Devices & services**. It imports your rooms and settings and then waits.
+3. Delete the old **Floor Heating Rooms** entry there. The new integration starts by itself within a few minutes.
+4. If the folder `custom_components/floor_heating_rooms` still exists, delete it and restart.
+
+The valves are not regulated between steps 2 and 3 if the old version no longer runs.
 
 ## Test one channel first
 

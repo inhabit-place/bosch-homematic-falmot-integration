@@ -74,7 +74,7 @@ def _controller(
 ) -> HeatingController | None:
     if controller := hass.data.get(DOMAIN):
         return controller
-    connection.send_error(msg["id"], "not_loaded", "Floor Heating Rooms is not loaded.")
+    connection.send_error(msg["id"], "not_loaded", "Central Heating Management is not loaded.")
     return None
 
 

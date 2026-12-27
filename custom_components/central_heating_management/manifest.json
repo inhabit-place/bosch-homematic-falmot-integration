@@ -1,6 +1,6 @@
 {
-  "domain": "floor_heating_rooms",
-  "name": "Floor Heating Rooms",
+  "domain": "central_heating_management",
+  "name": "Central Heating Management",
   "after_dependencies": ["bosch_shc", "homematicip_local"],
   "codeowners": ["@inhabit-place"],
   "config_flow": true,
@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/inhabit-place/bosch-homematic-falmot-integration/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.3.1"
+  "version": "0.4.0"
 }

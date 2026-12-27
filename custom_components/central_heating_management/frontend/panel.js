@@ -1,6 +1,6 @@
-/* Floor Heating Rooms - sidebar panel. Plain web component, no build step. */
+/* Central Heating Management - sidebar panel. Plain web component, no build step. */
 
-const API = "floor_heating_rooms";
+const API = "central_heating_management";
 
 const css = `
 :host{display:block;min-height:100vh;background:var(--primary-background-color);color:var(--primary-text-color);
@@ -134,7 +134,7 @@ const SETTINGS = [
     "Below this temperature the valve opens even if the thermostat is off."],
 ];
 
-class FloorHeatingRoomsPanel extends HTMLElement {
+class CentralHeatingManagementPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
@@ -230,7 +230,7 @@ class FloorHeatingRoomsPanel extends HTMLElement {
     this._dialog = h("dialog");
     this.shadowRoot.append(
       h("style", {}, css),
-      h("header", {}, h("div", { className: "bar" }, this._menu, h("h1", {}, "Floor heating")), this._nav),
+      h("header", {}, h("div", { className: "bar" }, this._menu, h("h1", {}, "Central Heating Management")), this._nav),
       h("main", {}, this._problem, this._page),
       this._dialog
     );
@@ -650,5 +650,5 @@ class FloorHeatingRoomsPanel extends HTMLElement {
   }
 }
 
-if (!customElements.get("floor-heating-rooms-panel"))
-  customElements.define("floor-heating-rooms-panel", FloorHeatingRoomsPanel);
+if (!customElements.get("central-heating-management-panel"))
+  customElements.define("central-heating-management-panel", CentralHeatingManagementPanel);

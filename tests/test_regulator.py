@@ -2,8 +2,8 @@
 
 import pytest
 
-from custom_components.floor_heating_rooms.const import DEFAULT_SETTINGS
-from custom_components.floor_heating_rooms.regulator import PiRegulator
+from custom_components.central_heating_management.const import DEFAULT_SETTINGS
+from custom_components.central_heating_management.regulator import PiRegulator
 
 PI = {"proportional_band": 5.0, "reset_time": 240}
 DEFAULT = {
@@ -25,8 +25,9 @@ def test_integral_adds_proportional_part_once_per_reset_time():
     assert level == pytest.approx(40)
 
 
-def test_takes_over_current_level_without_jump():
-    assert PiRegulator().compute(1.0, 0, start_level=45, **PI) == pytest.approx(45)
+def test_slow_correction_starts_from_the_rule():
+    options = {**DEFAULT, "reset_time": 720}
+    assert PiRegulator().compute(0.3, 0, **options) == pytest.approx(50)
 
 
 def test_no_windup_at_limits():

@@ -465,7 +465,6 @@ class HeatingController:
             proportional_band=self.settings["proportional_band"],
             base_level=self.settings["base_level"],
             reset_time=self.settings["reset_time"],
-            start_level=self._room_level(room),
             max_level=room["max_level"],
         )
         return float(round(clamp(level, room["min_level"], room["max_level"])))
