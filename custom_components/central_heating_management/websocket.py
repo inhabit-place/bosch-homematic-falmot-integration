@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
@@ -15,9 +14,12 @@ from .controller import HeatingController, RoomError
 from .discovery import (
     async_find_areas,
     async_find_channels,
+    async_find_regulations,
+    async_find_setpoints,
     async_find_temperature_sensors,
     async_find_thermostats,
 )
+from .floors import HIDDEN
 
 
 def _range(low: float, high: float) -> vol.All:
@@ -54,6 +56,49 @@ SETTINGS_SCHEMA = vol.Schema(
 )
 
 
+CIRCUIT_SCHEMA = vol.Schema(
+    {
+        vol.Required("regulation"): vol.Maybe(
+            cv.entity_domain(["climate", "water_heater"])
+        ),
+        vol.Required("actual"): vol.Maybe(cv.entity_domain("sensor")),
+        vol.Required("target"): vol.Maybe(cv.entity_domain(["number", "sensor"])),
+    }
+)
+
+
+def _curve(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Check that the steps cover every outdoor temperature exactly once."""
+    limits = [step["below"] for step in steps]
+    if not steps or limits[-1] is not None or None in limits[:-1]:
+        raise vol.Invalid("Only the last step has no upper limit.")
+    if any(low >= high for low, high in zip(limits, limits[1:-1])):
+        raise vol.Invalid("The outdoor temperatures have to rise from step to step.")
+    return steps
+
+
+HEAT_PUMP_SCHEMA = vol.Schema(
+    {
+        vol.Optional("heating"): CIRCUIT_SCHEMA,
+        vol.Optional("hot_water"): CIRCUIT_SCHEMA,
+        vol.Optional("outdoor_sensor"): vol.Maybe(cv.entity_domain("sensor")),
+        vol.Optional("curve_enabled"): bool,
+        vol.Optional("curve"): vol.All(
+            [
+                {
+                    vol.Required("below"): vol.Maybe(vol.Coerce(float)),
+                    vol.Required("temperature"): vol.Coerce(float),
+                    vol.Required("hvac_mode"): vol.In(
+                        ["heat", "auto", "cool", "heat_cool"]
+                    ),
+                }
+            ],
+            _curve,
+        ),
+    }
+)
+
+
 @callback
 def async_register(hass: HomeAssistant) -> None:
     """Register all commands."""
@@ -64,6 +109,9 @@ def async_register(hass: HomeAssistant) -> None:
         ws_delete_room,
         ws_set_mode,
         ws_save_settings,
+        ws_floors,
+        ws_save_views,
+        ws_save_heat_pump,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -74,7 +122,9 @@ def _controller(
 ) -> HeatingController | None:
     if controller := hass.data.get(DOMAIN):
         return controller
-    connection.send_error(msg["id"], "not_loaded", "Central Heating Management is not loaded.")
+    connection.send_error(
+        msg["id"], "not_loaded", "Central Heating Management is not loaded."
+    )
     return None
 
 
@@ -112,6 +162,8 @@ def ws_options(
             "thermostats": async_find_thermostats(hass),
             "temperature_sensors": async_find_temperature_sensors(hass),
             "channels": async_find_channels(hass),
+            "regulations": async_find_regulations(hass),
+            "setpoints": async_find_setpoints(hass),
         },
     )
 
@@ -191,4 +243,66 @@ async def ws_save_settings(
     if (controller := _controller(hass, connection, msg)) is None:
         return
     await controller.async_save_settings(msg["settings"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/floors"})
+@callback
+def ws_floors(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return the floors with their areas."""
+    if (controller := _controller(hass, connection, msg)) is None:
+        return
+    connection.send_result(msg["id"], controller.async_floors())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/views/save",
+        vol.Required("views"): {
+            str: vol.Any(HIDDEN, cv.entity_domain(["sensor", "climate"]))
+        },
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_save_views(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Change which temperature is shown for an area."""
+    if (controller := _controller(hass, connection, msg)) is None:
+        return
+    await controller.async_save_views(msg["views"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/heat_pump/save",
+        vol.Required("config"): HEAT_PUMP_SCHEMA,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_save_heat_pump(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Change the heat pump configuration."""
+    if (controller := _controller(hass, connection, msg)) is None:
+        return
+    config = msg["config"]
+    merged = {**controller.heat_pump.config, **config}
+    regulation = merged["heating"]["regulation"] or ""
+    if merged["curve_enabled"] and not (
+        regulation.startswith("climate.") and merged["outdoor_sensor"]
+    ):
+        connection.send_error(
+            msg["id"],
+            "invalid_config",
+            "The heating curve needs a climate entity for the heating and an "
+            "outdoor temperature sensor.",
+        )
+        return
+    await controller.async_save_heat_pump(config)
     connection.send_result(msg["id"])

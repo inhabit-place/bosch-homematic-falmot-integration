@@ -5,11 +5,11 @@
   "codeowners": ["@inhabit-place"],
   "config_flow": true,
   "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
-  "documentation": "https://github.com/inhabit-place/bosch-homematic-falmot-integration",
+  "documentation": "https://github.com/inhabit-place/ha-central-heating-management",
   "integration_type": "service",
   "iot_class": "calculated",
-  "issue_tracker": "https://github.com/inhabit-place/bosch-homematic-falmot-integration/issues",
+  "issue_tracker": "https://github.com/inhabit-place/ha-central-heating-management/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.4.0"
+  "version": "0.5.0"
 }

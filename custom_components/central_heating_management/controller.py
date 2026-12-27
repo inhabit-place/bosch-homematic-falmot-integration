@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 import logging
 import math
 import time
-from typing import Any
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
 
 from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
@@ -20,7 +20,10 @@ from homeassistant.const import (
 )
 from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import area_registry as ar, entity_registry as er
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import floor_registry as fr
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -46,6 +49,8 @@ from .const import (
     TICK_SECONDS,
     VERIFY_AFTER,
 )
+from .floors import async_build_floors
+from .heat_pump import HeatPump
 from .regulator import PiRegulator, clamp
 
 _LOGGER = logging.getLogger(__name__)
@@ -95,6 +100,9 @@ class HeatingController:
         self.hass = hass
         self.rooms: dict[str, dict[str, Any]] = {}
         self.settings: dict[str, float] = dict(DEFAULT_SETTINGS)
+        self.views: dict[str, str] = {}
+        self.heat_pump = HeatPump(hass, self._notify)
+        self.layout_version = 0
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._rooms_rt: dict[str, RoomRuntime] = {}
         self._channels_rt: dict[str, ChannelRuntime] = {}
@@ -112,6 +120,8 @@ class HeatingController:
         if data := await self._store.async_load():
             self.rooms = {room["id"]: room for room in data.get("rooms", [])}
             self.settings.update(data.get("settings", {}))
+            self.views = data.get("views", {})
+            self.heat_pump.load(data.get("heat_pump", {}))
             for room_id, integral in data.get("integrals", {}).items():
                 if room_id in self.rooms:
                     self._room_rt(room_id).regulator.integral = integral
@@ -130,8 +140,21 @@ class HeatingController:
                 ar.EVENT_AREA_REGISTRY_UPDATED, self._async_area_changed
             )
         )
+        for event in (
+            ar.EVENT_AREA_REGISTRY_UPDATED,
+            fr.EVENT_FLOOR_REGISTRY_UPDATED,
+            dr.EVENT_DEVICE_REGISTRY_UPDATED,
+            er.EVENT_ENTITY_REGISTRY_UPDATED,
+        ):
+            self._unsubs.append(self.hass.bus.async_listen(event, self._layout_changed))
         self._track_states()
         self._schedule_run()
+        self.heat_pump.async_start()
+
+    @callback
+    def _layout_changed(self, _event: Event[Any]) -> None:
+        self.layout_version += 1
+        self._notify()
 
     async def async_stop(self) -> None:
         """Stop regulating. The valves keep their last level."""
@@ -145,6 +168,7 @@ class HeatingController:
         if self._unsub_debounce:
             self._unsub_debounce()
             self._unsub_debounce = None
+        await self.heat_pump.async_stop()
         async with self._lock:
             await self._store.async_save(self._data_to_save())
         self._notify()
@@ -255,12 +279,38 @@ class HeatingController:
         self.settings.update(settings)
         await self._async_config_changed()
 
+    async def async_save_heat_pump(self, config: dict[str, Any]) -> None:
+        """Change the heat pump configuration."""
+        await self.heat_pump.async_configure(config)
+        await self._async_config_changed()
+
+    async def async_save_views(self, views: dict[str, str]) -> None:
+        """Change which temperature is shown for an area."""
+        self.views = views
+        await self._async_config_changed()
+
+    @callback
+    def async_floors(self) -> list[dict[str, Any]]:
+        """Return what the floor views show."""
+        pump = self.heat_pump.config
+        return async_build_floors(
+            self.hass,
+            list(self.rooms.values()),
+            self.views,
+            {
+                pump["outdoor_sensor"],
+                *pump["heating"].values(),
+                *pump["hot_water"].values(),
+            },
+        )
+
     async def _async_config_changed(self, force_room: str | None = None) -> None:
         if force_room:
             self._room_rt(force_room).force = True
         used = {entity for room in self.rooms.values() for entity in room["channels"]}
         for entity_id in set(self._channels_rt) - used:
             del self._channels_rt[entity_id]
+        self.layout_version += 1
         await self._store.async_save(self._data_to_save())
         self._track_states()
         self._schedule_run()
@@ -271,6 +321,8 @@ class HeatingController:
         return {
             "rooms": list(self.rooms.values()),
             "settings": self.settings,
+            "views": self.views,
+            "heat_pump": self.heat_pump.config,
             "integrals": {
                 room_id: runtime.regulator.integral
                 for room_id, runtime in self._rooms_rt.items()
@@ -293,6 +345,23 @@ class HeatingController:
             if old in room["channels"]:
                 room["channels"] = [new if e == old else e for e in room["channels"]]
                 changed = True
+        views = {a: new if e == old else e for a, e in self.views.items()}
+        pump = self.heat_pump.config
+        new_pump = {
+            **pump,
+            "outdoor_sensor": new
+            if pump["outdoor_sensor"] == old
+            else pump["outdoor_sensor"],
+            **{
+                part: {k: new if e == old else e for k, e in pump[part].items()}
+                for part in ("heating", "hot_water")
+            },
+        }
+        if views != self.views or new_pump != pump:
+            self.views = views
+            self.heat_pump.config = new_pump
+            self.heat_pump.async_start()
+            changed = True
         if changed:
             if old in self._channels_rt:
                 self._channels_rt[new] = self._channels_rt.pop(old)
@@ -332,8 +401,14 @@ class HeatingController:
     async def _async_debounced(self, _now: datetime) -> None:
         self._unsub_debounce = None
         await self.async_run()
+        if (
+            self.heat_pump.status == "disabled"
+            and self.heat_pump.config["curve_enabled"]
+        ):
+            await self.heat_pump.async_run()
 
     async def _async_tick(self, _now: datetime) -> None:
+        await self.heat_pump.async_run()
         await self.async_run()
 
     async def async_run(self) -> None:
@@ -362,7 +437,9 @@ class HeatingController:
     def _temperatures(self, room: dict[str, Any]) -> tuple[float | None, float | None]:
         """Return actual and set temperature in Home Assistant's own unit."""
         thermostat = self._state(room["thermostat"])
-        target = _number(thermostat.attributes.get("temperature")) if thermostat else None
+        target = (
+            _number(thermostat.attributes.get("temperature")) if thermostat else None
+        )
         if not room["temperature_sensor"]:
             current = (
                 _number(thermostat.attributes.get("current_temperature"))
@@ -563,9 +640,13 @@ class HeatingController:
             "running": not self._stopped,
             "unit": self.hass.config.units.temperature_unit,
             "settings": self.settings,
+            "layout_version": self.layout_version,
+            "heat_pump": self.heat_pump.async_snapshot(),
             "rooms": [
                 self._room_snapshot(room)
-                for room in sorted(self.rooms.values(), key=lambda r: self._room_name(r).lower())
+                for room in sorted(
+                    self.rooms.values(), key=lambda r: self._room_name(r).lower()
+                )
             ],
         }
 

@@ -1,6 +1,10 @@
 # Central Heating Management
 
-A Home Assistant integration that regulates HmIP-FALMOT-C12 floor heating channels with Bosch Smart Home thermostats. It adds a **Central Heating** page to the sidebar that shows the actual temperature, set temperature and channel level of every room.
+A Home Assistant integration that brings the heating of a house onto one page, **Central Heating** in the sidebar:
+
+- **Floors:** every floor with the areas that have a temperature, created automatically
+- **Rooms:** regulates HmIP-FALMOT-C12 floor heating channels with Bosch Smart Home thermostats
+- **Heat pump:** heating and hot water, and a heating curve that follows the outdoor temperature
 
 ## Requirements
 
@@ -55,6 +59,24 @@ Each room has a mode:
 | Monitor | Display only, nothing is sent |
 
 New rooms start in Auto. Rooms with a Homematic thermostat start in Monitor, because that thermostat usually controls the FALMOT directly already. Don't switch such a room to Auto or Manual while the direct link exists, or both will set the level.
+
+## Floor views
+
+Every floor that has areas with a temperature gets a view. Areas with a thermostat show a dial to change the set temperature, all areas show the last 24 hours, and humidity, air quality, smoke detectors and valve levels if there are any.
+
+The temperature of an area comes from the first of these that exists: your choice under **Setup > Floor views**, the temperature sensor in the settings of the area, the room set up here, a room sensor in the area, its thermostat. Temperatures of disks, inverters or pipes are not used automatically. A device without an area counts if it is named after one, like "Guest Room thermostat".
+
+## Heat pump
+
+Under **Setup > Heat pump**, choose what regulates the heating and the hot water, and the outdoor temperature sensor. The actual and set temperatures come from the regulation unless you choose other entities.
+
+Under **Setup > Heating curve**, choose a heating temperature and mode for each outdoor temperature range. When the curve is on:
+
+- The heating is set whenever the outdoor temperature changes. A manual change lasts until then.
+- If the heating is switched off, the curve does not switch it on.
+- Without an outdoor temperature, the last setting stays.
+
+The page lists automations that set the temperature of the same heat pump and can turn them off, so that only one of them decides.
 
 ## How the level is calculated
 
